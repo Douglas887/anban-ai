@@ -1,0 +1,227 @@
+# Android → 安伴后端 · API01–10
+
+[全局字段与鉴权](conventions.md) · [OpenAPI 与逐接口样例](openapi-app.yaml) · [错误处理](error-codes.md)
+
+默认要求当前设备的用户 JWT，标注“免会话”的例外按全局规范校验。标注“幂等”时必传 Idempotency-Key。返回列为 HTTP 状态和统一响应体中的 data 类型。所有示例均为模拟数据。
+
+## 一次课间体验
+
+学生打开 App，说“还有五分钟，想拍照”。先取主会话，再发送下列请求。服务器仅从登录态确定用户。
+
+```http
+POST /api/v1/conversations/conv_01/messages HTTP/1.1
+Authorization: Bearer <access_token>
+Idempotency-Key: 46bb0366-56f8-426c-b3e3-d54a498bb1fb
+Content-Type: application/json
+
+{"text":"还有五分钟，想拍照","mode":"queue"}
+```
+
+```json
+{"code":0,"message":"success","data":{"id":"gen_01","message_id":"msg_01","state":"queued","last_event_id":0},"request_id":"req_01"}
+```
+
+订阅 `GET /api/v1/generations/gen_01/stream`。对已校验的活动块，用后端返回的推荐 ID 调用 accept，再用返回的行动 ID 和最新版本调用 start、complete。提交反馈可跳过。不要把 block_id 当作业务 ID。
+
+## API01 账号与认证
+
+| 方法与路径 | 输入 | 返回 data | 行为与约束 |
+| --- | --- | --- | --- |
+| `POST /api/v1/auth/register` | 免会话 · `Register` | 200 `Session` | 开放注册并登录。验证保留名、同意协议和账号唯一性，只授予普通角色，进入可跳过引导 |
+| `POST /api/v1/auth/login` | 免会话 · `Login` | 200 `Session` | 账号按小写匹配，创建新会话并使旧设备登录及推送失效 |
+| `POST /api/v1/auth/refresh` | 免会话 · `refresh_token:secret` | 200 `Session` | 校验并轮换刷新令牌，不延长首次登录的绝对期限 |
+| `POST /api/v1/auth/logout` | 无 | 200 `Ack` | 撤销当前会话与推送绑定 |
+| `GET /api/v1/auth/me` | 无 | 200 `User` | 返回当前身份，拒绝旧会话 |
+| `PATCH /api/v1/auth/password` | `old_password:secret, new_password:secret` | 200 `Ack` | 核对旧密码后修改并撤销全部会话 |
+| `GET /api/v1/auth/devices` | 无 | 200 `List<Device>` | 按最近活跃时间列出本人设备，采集手机不自动计入 |
+
+## API02 资料与偏好
+
+| 方法与路径 | 输入 | 返回 data | 行为与约束 |
+| --- | --- | --- | --- |
+| `GET /api/v1/users/me/overview` | 无 | 200 `Overview` | 汇总资料、兴趣、目标、设置、引导及完整度，授权与课表不计分 |
+| `GET /api/v1/users/me/profile` | 无 | 200 `Profile` | 查看自愿提供的资料 |
+| `PATCH /api/v1/users/me/profile` | 幂等 · `ProfilePatch` | 200 `Profile` | 只更新提交字段，头像须为本人可用文件 |
+| `PATCH /api/v1/users/me/onboarding` | 幂等 · `Guide` | 200 `Guide` | 更新引导进度，允许跳过和补填 |
+| `GET /api/v1/interests` | 无 | 200 `List<Tag>` | 获取预设兴趣和分类 |
+| `GET /api/v1/users/me/interests` | 无 | 200 `List<Tag>` | 查看预设与个人兴趣 |
+| `PUT /api/v1/users/me/interests` | 幂等 · `Choice` | 200 `List<Tag>` | 替换本人兴趣，合并同名项 |
+| `GET /api/v1/goals` | 无 | 200 `List<Tag>` | 列出预设成长目标 |
+| `GET /api/v1/users/me/goals` | 无 | 200 `List<Tag>` | 查看个人成长目标 |
+| `PUT /api/v1/users/me/goals` | 幂等 · `Choice` | 200 `List<Tag>` | 替换个人目标，不建立阶段计划 |
+| `GET /api/v1/users/me/settings` | 无 | 200 `Settings` | 查看用户偏好与关怀配置 |
+| `PATCH /api/v1/users/me/settings` | 幂等 · `timezone?:string, preview?:full/summary/private, push_enabled?:boolean, feedback_use?:boolean` | 200 `Settings` | 更新一般设置，关怀规则通过API10修改 |
+
+## API03 华为授权与同步
+
+| 方法与路径 | 输入 | 返回 data | 行为与约束 |
+| --- | --- | --- | --- |
+| `POST /api/v1/huawei/authorize` | 无 | 200 `authorize_url:string, expires_at:date-time` | 发起绑定，授权状态与当前账号绑定 |
+| `GET /api/v1/huawei/callback` | 免会话 · 查询 `state:ID, code?:string, error?:string` | 200 `Grant` | 校验一次性状态及回调结果，授权码仅服务端兑换，实际回调参数待实测 |
+| `GET /api/v1/huawei/status` | 无 | 200 `Grant` | 查看授权范围与最近同步时间 |
+| `DELETE /api/v1/huawei/authorization` | 幂等 · 查询 `history:keep/delete` | 202 `Job` | 立即撤权并使任务失效，明确保留或清理导入数据，返回处理任务 |
+| `GET /api/v1/huawei/cleanup/{id}` | 无 | 200 `Job` | 用撤权响应中的任务 ID 查询清理进度，仅需有效的安伴本人会话 |
+| `POST /api/v1/health/sync` | 幂等 · `trigger:manual/startup, metrics?:NonEmptyList<metric>` | 202 `Sync` | 创建或复用同步任务，启动时仅在需要时读取 |
+| `GET /api/v1/health/sync/status` | 无 | 200 `Sync` | 查询最近一次同步。无记录返回404 |
+| `GET /api/v1/health/sync/{id}` | 无 | 200 `Sync` | 查询分指标覆盖范围与失败项 |
+| `GET /api/v1/health/sync/{id}/stream` | 无 | 200 `SSE` | 订阅指定任务的进度，可通过任务详情恢复 |
+| `GET /api/v1/health/sync/history` | 查询 `cursor?:ID, limit?:positiveInt` | 200 `Cursor<Sync>` | 倒序查看历史同步任务 |
+
+## API04 健康记录
+
+| 方法与路径 | 输入 | 返回 data | 行为与约束 |
+| --- | --- | --- | --- |
+| `GET /api/v1/health/overview` | 查询 `date?:date` | 200 `Health` | 获取指定自然日的有效摘要与来源 |
+| `GET /api/v1/health/summaries` | 查询 `start_date:date, end_date:date` | 200 `List<Health>` | 按日查询，缺失值不填零 |
+| `GET /api/v1/health/baselines` | 查询 `date:date, metric:Metric` | 200 `List<Baseline>` | 查询不含对比日的7天和30天基线 |
+| `GET /api/v1/health/trends` | 查询 `metric:Metric, range?:RangePreset, start_date?:date, end_date?:date, granularity?:Granularity` | 200 `Trend` | 预设窗口与自定义日期二选一，返回实际统计粒度 |
+| `GET /api/v1/health/sleep` | 查询 `start_date:date, end_date:date, cursor?:ID, limit?:positiveInt` | 200 `Cursor<Reading>` | 查询睡眠明细，区分设备值、纠正值与无效标记 |
+| `GET /api/v1/health/heart-rate` | 查询 `start_date:date, end_date:date, cursor?:ID, limit?:positiveInt` | 200 `Cursor<Reading>` | 查询心率明细，区分设备值、纠正值与无效标记 |
+| `GET /api/v1/health/steps` | 查询 `start_date:date, end_date:date, cursor?:ID, limit?:positiveInt` | 200 `Cursor<Reading>` | 查询步数明细，区分设备值、纠正值与无效标记 |
+| `GET /api/v1/health/activities` | 查询 `start_date:date, end_date:date, cursor?:ID, limit?:positiveInt` | 200 `Cursor<Reading>` | 查询活动明细，区分设备值、纠正值与无效标记 |
+| `POST /api/v1/health/corrections` | 幂等 · `CorrectionInput` | 200 `Correction` | 校验原记录版本与指标，保留原值并重算摘要 |
+| `GET /api/v1/health/corrections` | 查询 `cursor?:ID, limit?:positiveInt` | 200 `Cursor<Correction>` | 查看纠正历史 |
+| `GET /api/v1/health/corrections/{id}` | 无 | 200 `Correction` | 查看纠正详情 |
+| `POST /api/v1/health/corrections/{id}/revoke` | 幂等 · `Version` | 200 `Correction` | 撤销本人纠正并重算，原始明细已归档时提示不可重建 |
+| `POST /api/v1/health/manual-records` | 幂等 · `ManualInput` | 200 `Manual` | 手动补录，标明自述来源，不写入穿戴基线 |
+| `GET /api/v1/health/manual-records` | 查询 `start_date:date, end_date:date, cursor?:ID, limit?:positiveInt` | 200 `Cursor<Manual>` | 独立查询手动记录，与设备补传并存 |
+| `DELETE /api/v1/health/manual-records/{id}` | 幂等 · 无 | 200 `Ack` | 删除本人手动记录并清理关联缓存 |
+
+## API05 课表与个人日程
+
+| 方法与路径 | 输入 | 返回 data | 行为与约束 |
+| --- | --- | --- | --- |
+| `GET /api/v1/semesters` | 无 | 200 `List<Term>` | 列出学期和作息 |
+| `POST /api/v1/semesters` | 幂等 · `TermInput` | 200 `Term` | 建立学期，检查节次顺序及周数 |
+| `GET /api/v1/timetable` | 查询 `semester_id:ID, start_date?:date, end_date?:date` | 200 `Table` | 返回指定学期课程、例外与课表版本 |
+| `POST /api/v1/courses` | 幂等 · `CreateStudent` | 200 `CourseItem` | 按当前课表版本添加课程 |
+| `PATCH /api/v1/courses/{id}` | 幂等 · `course:Course, version:positiveInt` | 200 `CourseItem` | 修改课程并递增课表版本 |
+| `DELETE /api/v1/courses/{id}` | 幂等 · 查询 `version:positiveInt` | 200 `Ack` | 删除指定课程并重新计算空档 |
+| `POST /api/v1/timetable/exceptions` | 幂等 · `Exception` | 200 `Table` | 新增或更新调课、停课或补课例外 |
+| `POST /api/v1/timetable/recognize` | 幂等 · `semester_id:ID, file_ids:NonEmptyList<id>` | 202 `Import` | 启动识别，图片须已校验且未超动态限制 |
+| `GET /api/v1/timetable/imports/{id}` | 无 | 200 `Import` | 返回识别草稿、低置信字段、冲突与增删改差异 |
+| `POST /api/v1/timetable/import` | 幂等 · `import_id:ID, version:positiveInt, mode:merge/replace, courses:List<CourseItem>, confirmed:true` | 200 `Table` | 提交已校对最终清单，版本冲突拒绝，缺失课程不自动删除，保留个人日程 |
+| `GET /api/v1/personal-events` | 查询 `start_date:date, end_date:date` | 200 `List<Event>` | 展开范围内日程并应用例外 |
+| `POST /api/v1/personal-events` | 幂等 · `ScheduleInput` | 200 `Event` | 创建日程，重叠须显式确认 |
+| `PATCH /api/v1/personal-events/{id}` | 幂等 · `EventUpdate` | 200 `Event` | 按本次、未来或全部范围修改，重排提醒 |
+| `DELETE /api/v1/personal-events/{id}` | 幂等 · 查询 `scope:single/future/all, occurrence_date:date, version:positiveInt` | 200 `Ack` | 按范围删除并保留已发生历史 |
+| `POST /api/v1/schedules/check-conflicts` | `start:date-time, end:date-time, exclude_event_id?:ID` | 200 `Conflict` | 仅检测冲突和备选时段 |
+| `GET /api/v1/schedules/free-time` | 查询 `date:date, min_duration_minutes?:positiveInt` | 200 `List<Period>` | 计算候选空档，不推断本人一定有空 |
+| `POST /api/v1/schedules/suggestions` | `date:date, duration_minutes:positiveInt, preferences?:List<s>` | 200 `List<Period>` | 按场景排序备选，不直接创建日程 |
+| `GET /api/v1/schedules/current-scene` | 无 | 200 `Scene` | 返回当前场景与免打扰标志 |
+
+## API06 对话、生成与文件
+
+| 方法与路径 | 输入 | 返回 data | 行为与约束 |
+| --- | --- | --- | --- |
+| `GET /api/v1/conversations` | 查询 `cursor?:ID, limit?:positiveInt` | 200 `Cursor<Topic>` | 返回主陪伴会话与本人主题 |
+| `POST /api/v1/conversations` | 幂等 · `title:string` | 200 `Topic` | 创建独立主题 |
+| `PATCH /api/v1/conversations/{id}` | 幂等 · `title:string, version:positiveInt` | 200 `Topic` | 修改主题标题 |
+| `DELETE /api/v1/conversations/{id}` | 幂等 · 查询 `version:positiveInt` | 200 `Ack` | 仅删除主题及其消息，保留独立确认的记忆 |
+| `GET /api/v1/conversations/{id}/messages` | 查询 `cursor?:ID, limit?:positiveInt` | 200 `Cursor<Message>` | 查询历史消息和回答版本 |
+| `DELETE /api/v1/conversations/{id}/messages` | 幂等 · 查询 `version:positiveInt` | 200 `Ack` | 清空历史与摘要，保留会话 |
+| `POST /api/v1/conversations/{id}/messages` | 幂等 · `PostMessage` | 202 `Generation` | 创建消息和生成任务，同会话排队或显式中断 |
+| `PATCH /api/v1/messages/{id}` | 幂等 · `version:positiveInt, text?:string, file_ids?:List<id>` | 202 `Generation` | 仅编辑最近本人消息，旧卡片与摘要失效并重新生成 |
+| `DELETE /api/v1/messages/{id}` | 幂等 · 查询 `version:positiveInt` | 200 `Ack` | 删除指定消息，处理依赖摘要及未执行卡片 |
+| `POST /api/v1/messages/{id}/regenerate` | 幂等 · 无 | 202 `Generation` | 保留原版本，生成新回答，已执行动作不重放 |
+| `POST /api/v1/messages/{id}/select` | 幂等 · `Version` | 200 `Message` | 选定回答版本，后续只引用该版本 |
+| `GET /api/v1/generations/{id}` | 无 | 200 `Generation` | 查询任务状态和持久化结果 |
+| `GET /api/v1/generations/{id}/stream` | 无 | 200 `SSE` | 按事件序号续传，不重新调用模型 |
+| `POST /api/v1/generations/{id}/cancel` | 幂等 · 无 | 200 `Generation` | 取消排队或运行任务，保留已输出有效片段 |
+| `POST /api/v1/message-actions/{id}/confirm` | 幂等 · `CardDecision` | 200 `Ack` | 复核归属、版本和时效，按所选字段执行已保存的提案 |
+| `POST /api/v1/message-actions/{id}/reject` | 幂等 · `Version` | 200 `Ack` | 拒绝卡片，之后不可执行 |
+| `GET /api/v1/files/config` | 无 | 200 `List<UploadConfig>` | 获取每种用途的动态数量、大小、格式与保留规则 |
+| `POST /api/v1/files/prepare` | 幂等 · `Prepare` | 200 `Upload` | 校验用途后返回本地或COS上传目标 |
+| `POST /api/v1/files/upload` | `binary` | 200 `file_id:ID` | 本地分支上传文件本体，直传COS跳过本步 |
+| `POST /api/v1/files/complete` | 幂等 · `file_id:ID` | 200 `File` | 复核归属、实存大小、类型和用途，成功后才可引用 |
+| `GET /api/v1/files/{id}` | 无 | 200 `File` | 查询文件元数据 |
+| `GET /api/v1/files/{id}/access` | 无 | 200 `Access` | 返回短期受控访问URL |
+| `DELETE /api/v1/files/{id}` | 幂等 · 无 | 200 `Ack` | 存在其他业务引用时拒绝直接删除 |
+
+## API07 记忆与画像
+
+| 方法与路径 | 输入 | 返回 data | 行为与约束 |
+| --- | --- | --- | --- |
+| `GET /api/v1/memories` | 查询 `page?:positiveInt, page_size?:positiveInt` | 200 `Page<Memory>` | 分页查看记忆来源类型和确认时间，不提供原文跳转 |
+| `GET /api/v1/memories/{id}` | 无 | 200 `Memory` | 查询本人记忆 |
+| `POST /api/v1/memories` | 幂等 · `MemoryInput` | 200 `Memory` | 主动录入长期或限时记忆 |
+| `PATCH /api/v1/memories/{id}` | 幂等 · `version:positiveInt, entry:MemoryInput` | 200 `Memory` | 更新内容和有效期，原索引失效 |
+| `DELETE /api/v1/memories/{id}` | 幂等 · 查询 `version:positiveInt` | 200 `Ack` | 删除记忆并立即阻止继续检索 |
+| `GET /api/v1/memories/candidates` | 查询 `page?:positiveInt, page_size?:positiveInt` | 200 `Page<Candidate>` | 查询待确认提案 |
+| `POST /api/v1/memories/candidates/{id}/confirm` | 幂等 · `version:positiveInt, entry?:MemoryInput` | 200 `Memory` | 逐条确认，允许编辑后保存 |
+| `POST /api/v1/memories/candidates/{id}/reject` | 幂等 · `Version` | 200 `Ack` | 拒绝写入，清除候选正文 |
+| `GET /api/v1/memories/conflicts` | 查询 `page?:positiveInt, page_size?:positiveInt` | 200 `Page<MemoryConflict>` | 查询候选与当前记忆的冲突 |
+| `POST /api/v1/memories/conflicts/{id}/resolve` | 幂等 · `Resolution` | 200 `Ack` | 按选择替换、合并、保留或暂缓，合并须确认最终文本 |
+
+## API08 兴趣探索与行动
+
+| 方法与路径 | 输入 | 返回 data | 行为与约束 |
+| --- | --- | --- | --- |
+| `GET /api/v1/activities/categories` | 无 | 200 `List<Tag>` | 查看活动类别 |
+| `GET /api/v1/activities/templates` | 查询 `category_id?:ID, page?:positiveInt, page_size?:positiveInt` | 200 `Page<Template>` | 自主浏览活动库 |
+| `POST /api/v1/activities/recommendations` | 幂等 · `Filters` | 200 `List<Rec>` | 按条件混合推荐已有、关联及新兴趣，数量受约束 |
+| `POST /api/v1/recommendations/{id}/accept` | 幂等 · `planned_minutes?:positiveInt` | 200 `Action` | 接受有效推荐，可调整时长 |
+| `POST /api/v1/recommendations/{id}/skip` | 幂等 · 无 | 200 `Rec` | 明确跳过，未响应不记为跳过 |
+| `POST /api/v1/activities/favorites` | 幂等 · `recommendation_id:ID` | 200 `Favorite` | 收藏不计入行动完成 |
+| `GET /api/v1/activities/favorites` | 查询 `page?:positiveInt, page_size?:positiveInt` | 200 `Page<Favorite>` | 查看本人收藏 |
+| `DELETE /api/v1/activities/favorites/{id}` | 幂等 · 无 | 200 `Ack` | 取消收藏，不影响已安排日程 |
+| `POST /api/v1/recommendations/{id}/schedule` | 幂等 · `start:date-time, end:date-time, timezone:string, reminder_minutes?:nonnegativeInt, allow_conflict:boolean` | 200 `Action` | 确认后建立日程和待执行行动，返回关联ID |
+| `GET /api/v1/actions/upcoming` | 查询 `cursor?:ID, limit?:positiveInt` | 200 `Cursor<Action>` | 查看已安排且未执行的行动 |
+| `GET /api/v1/actions/current` | 无 | 200 `Action` | 查询计时中的唯一行动，无则404 |
+| `GET /api/v1/actions/history` | 查询 `cursor?:ID, limit?:positiveInt` | 200 `Cursor<Action>` | 倒序查询行动历史 |
+| `GET /api/v1/actions/{id}/progress` | 无 | 200 `Action` | 恢复行动状态及有效累计秒数 |
+| `POST /api/v1/actions/{id}/start` | 幂等 · `version:positiveInt, switch_from?:ID, switch_version?:positiveInt` | 200 `Action` | 首次开始，显式切换时原子暂停旧行动 |
+| `POST /api/v1/actions/{id}/pause` | 幂等 · `Version` | 200 `Action` | 暂停并冻结有效时长 |
+| `POST /api/v1/actions/{id}/resume` | 幂等 · `version:positiveInt, switch_from?:ID, switch_version?:positiveInt` | 200 `Action` | 恢复计时，切换前核对旧行动 |
+| `POST /api/v1/actions/{id}/complete` | 幂等 · `version:positiveInt, confirmed:true, note?:string, file_ids?:List<id>` | 200 `Action` | 本人确认完成并结算有效时长，穿戴记录仅辅助 |
+| `POST /api/v1/actions/{id}/cancel` | 幂等 · `Version` | 200 `Action` | 中止且不计入完成 |
+| `GET /api/v1/achievements` | 查询 `page?:positiveInt, page_size?:positiveInt` | 200 `Page<Badge>` | 获取成就与获得时间 |
+| `GET /api/v1/growth/overview` | 无 | 200 `Growth` | 按实际完成记录统计次数、时长、活跃天数和类别 |
+
+## API09 行动反馈
+
+| 方法与路径 | 输入 | 返回 data | 行为与约束 |
+| --- | --- | --- | --- |
+| `POST /api/v1/actions/{id}/feedback` | 幂等 · `FeedbackInput` | 200 `Feedback` | 完成或中止后自愿反馈，可跳过追问 |
+| `POST /api/v1/recommendations/{id}/feedback` | 幂等 · `FeedbackInput` | 200 `Feedback` | 仅记录明确跳过的原因 |
+| `GET /api/v1/feedback/tags` | 无 | 200 `List<Tag>` | 列出可选原因 |
+| `GET /api/v1/feedback/history` | 查询 `cursor?:ID, limit?:positiveInt` | 200 `Cursor<Feedback>` | 查询反馈历史 |
+| `PATCH /api/v1/feedback/{id}` | 幂等 · `version:positiveInt, entry:FeedbackInput` | 200 `Feedback` | 更新原反馈并使旧分析失效 |
+| `DELETE /api/v1/feedback/{id}` | 幂等 · 查询 `version:positiveInt` | 200 `Ack` | 删除关联标签和分析，停止基于该反馈的后续个性化 |
+
+## API10 通知与关怀
+
+| 方法与路径 | 输入 | 返回 data | 行为与约束 |
+| --- | --- | --- | --- |
+| `GET /api/v1/notifications` | 查询 `category?:Category, cursor?:ID, limit?:positiveInt` | 200 `Cursor<Notice>` | 查询时间流，关怀关联主对话消息 |
+| `GET /api/v1/notifications/unread-count` | 无 | 200 `Unread` | 返回全局与五类未读数，关怀去重 |
+| `GET /api/v1/notifications/{id}` | 无 | 200 `Notice` | 校验本人归属后返回跳转信息 |
+| `POST /api/v1/notifications/{id}/read` | 幂等 · 无 | 200 `Ack` | 同步关联消息的已读状态 |
+| `POST /api/v1/notifications/read-all` | 幂等 · `category?:Category` | 200 `Ack` | 未指定分类则全部标为已读 |
+| `DELETE /api/v1/notifications/{id}` | 幂等 · 无 | 200 `Ack` | 删除提醒，保留对话 |
+| `POST /api/v1/push/devices` | `Push` | 200 `Ack` | 将通道绑定当前有效会话 |
+| `DELETE /api/v1/push/devices/{id}` | 幂等 · 无 | 200 `Ack` | 解绑指定推送设备 |
+| `GET /api/v1/care/settings` | 无 | 200 `Care` | 读取与个人设置共用的关怀配置 |
+| `PATCH /api/v1/care/settings` | 幂等 · `CarePatch` | 200 `Care` | 更新类型、频率、暂停与免打扰，复核待投递任务 |
+
+## 关键边界与验收点
+
+| 范围 | 联调时检查 |
+| --- | --- |
+| 账号 | 用户名 4–32 位，英文字母开头，后续仅英文字母、数字、下划线。统一小写、排除保留名。公开编号与数据库主键分开。登录后允许跳过资料、兴趣、目标、授权、课表、关怀设置 |
+| 资料 | overview 用于展示，各模块独立修改。建议只有用户主动选择时记录反馈个性化授权。AI 只能提议修改基本资料、兴趣、目标、作息及关怀设置，不得直接写入。关闭关怀同样算已设置 |
+| 授权 | 处理 state 与 code 或 error 二选一。回调只报告结果，不向 App 暴露上游令牌。撤权 history 必填，keep 受平台实际要求约束。两种模式均立即停止读取，清理任务结果见下文 |
+| 同步 | 首批近 7 天，后台补齐至近 30 天，之后增量。手动、启动和后台定时共用同一调度；按指标独立推进。部分成功时展示有效范围，未授权项跳过，临时失败才重试 |
+| 健康 | Metric 包含 sleep_duration、heart_rate、steps、activity_duration。RangePreset 支持 1d、7d、30d、90d、1y，或成对传起止日。Granularity 支持 auto、hour、day、week、month。按实际留存能力聚合，无法重建则拒绝。invalid 标记无效、replace 须同单位数值、note 须说明。自述补录与设备纠正分开 |
+| 课表 | 低置信字段须核对。导入提交草稿内稳定行号及校对结果，merge 保留未出现课程，replace 先明确展示待移除项并取得用户确认。任何版本冲突重新预览。课表变更不删除个人日程 |
+| 日程 | 范围 single、future、all 均以原课次当地日期定位。若冲突，先查询替代时段，再由用户明确允许重叠或更改时间。保留冲突仍执行免打扰，日程提醒不占关怀额度 |
+| 对话 | 文本或非空图片至少一项。每会话只运行一个任务，queue 排队，interrupt 请求优先中断。最近本人消息可编辑。回答版本只选一个，不建历史分支。旧卡片不能因切换版本重复执行。详见 [SSE](sse-protocol.md) |
+| 文件 | 先取动态限制，再 prepare。本地用 multipart/form-data 上传 file_id 和 file，COS 按返回的短期授权目标直传。两者都须 complete。头像裁剪不留原图，课表导入后清理临时图，聊天按选择，作品可保留，反馈默认压缩。临时读取 URL 不能当作持久文件标识 |
+| 记忆 | 候选需确认，valid_until 缺省代表长期。冲突处理 replace、merge、keep、defer，合并必须提供最终文本。当前明确要求优先，其次为日程环境、获准近期反馈、长期记忆、基础偏好 |
+| 行动 | 自动推荐、浏览和条件生成并存。熟悉、关联与探索类型受时间限制。切换传 switch_from 与 switch_version，两者必须成对。暂停时长不计。穿戴和计时器均不能代替用户确认 |
+| 反馈 | 仅实际完成、中止、明确跳过可反馈。至少一项评价、标签或文字。评分按 1 不喜欢至 4 很喜欢递增。拒绝或删除后停止使用该反馈，不自动覆盖已单独确认的偏好 |
+| 通知 | Category 取 care、schedule、activity、achievement、system。站内与主对话关联同一关怀，未读只计一次。预览 full 完整、summary 简略（默认）、private 仅提示有消息。系统权限仍优先 |
+
+## 常见失败分支
+
+失效会话处理 10001，新设备挤下线处理 10002。课表版本过期、行动切换冲突和失效卡片均先重新读取，不能自动强制提交。文件校验失败不进入对话。同步或生成任务即使断流也先查状态，避免重复创建。

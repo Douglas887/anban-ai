@@ -24,7 +24,11 @@
 | 每张候选表有哪些字段、索引和约束 | [数据字典](docs/database-dictionary.md) |
 | 跨模块数据如何关联 | [数据库 ER 图](docs/database-er.md) |
 
-数据库文档是评审稿，覆盖 D01–D10 的 59 张候选表。表结构尚未实施，接口字段由三方另行约定。
+## 接口与联调
+
+从 [API00–API12 导航](docs/api/README.md)进入。Android 负责人可先读 [App 接口](docs/api/app-api.md)，AI 负责人可对照 [AI 服务](docs/api/ai-service-api.md)与[受控工具](docs/api/ai-tools.md)。
+
+数据库评审稿覆盖 D01–D10 的 66 张候选表。接口契约用于设计和模拟联调，尚未部署服务或建立表结构。
 
 ## 团队分工
 

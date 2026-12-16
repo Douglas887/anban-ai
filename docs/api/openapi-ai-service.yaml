@@ -1,0 +1,1421 @@
+openapi: 3.1.0
+info:
+  version: 0.1.0
+  title: 安伴 ai-service 评审稿
+  description: 设计契约，示例为虚构数据。仅使用 HTTPS，服务地址由联调环境提供。
+tags:
+  - {name: API11 AI 独立服务}
+paths:
+  /internal/v1/health:
+    get:
+      tags:
+        - API11 AI 独立服务
+      operationId: getHealth
+      summary: 查询服务就绪状态，不返回用户数据
+      security:
+        - {ServiceJWT: []}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      status: {type: string, enum: [ready, degraded, unavailable]}
+                    required:
+                      - status
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data: {status: ready}
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/capabilities:
+    get:
+      tags:
+        - API11 AI 独立服务
+      operationId: getCapabilities
+      summary: 获取实际模型能力、上限及支持的消息块
+      security:
+        - {ServiceJWT: []}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data: {$ref: '#/components/schemas/Capabilities'}
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data:
+                  protocol_version: '1.0'
+                  capabilities: {text_chat: true, streaming: true}
+                  max_images: 3
+                  max_context_tokens: 8000
+                  block_types:
+                    - text
+                    - activity_card
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/version:
+    get:
+      tags:
+        - API11 AI 独立服务
+      operationId: getVersion
+      summary: 获取服务版本及协议版本
+      security:
+        - {ServiceJWT: []}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data: {$ref: '#/components/schemas/ServiceVersion'}
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data: {protocol_version: '1.0', service_version: 1.0.0}
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/chat:
+    post:
+      tags:
+        - API11 AI 独立服务
+      operationId: postChat
+      summary: 流式返回回答与消息块，任务取消后停止上游生成
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Chat'}
+            example:
+              context:
+                task_id: task_01
+                now: '2026-12-16T09:40:00+08:00'
+                timezone: Asia/Shanghai
+                tools: []
+              history: []
+              input: {role: user, text: 只有十分钟，可以做什么？}
+      responses:
+        '200':
+          description: 事件序列，见 sse-protocol.md
+          content:
+            text/event-stream:
+              schema: {type: string}
+              example: 'id: 1
+
+                event: start
+
+                data: {"generation_id":"gen_01"}
+
+
+                '
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/chat/summary:
+    post:
+      tags:
+        - API11 AI 独立服务
+      operationId: postChatSummary
+      summary: 提炼指定会话区间，禁止跨会话写入
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                context: {$ref: '#/components/schemas/Context'}
+                turns:
+                  type: array
+                  items: {$ref: '#/components/schemas/Turn'}
+                  minItems: 1
+                from_seq: {type: integer, minimum: 1}
+                to_seq: {type: integer, minimum: 1}
+              required:
+                - context
+                - turns
+                - from_seq
+                - to_seq
+            example:
+              context:
+                task_id: task_01
+                now: '2026-12-16T09:40:00+08:00'
+                timezone: Asia/Shanghai
+                tools: []
+              turns:
+                - {role: user, text: 课间还有十分钟}
+              from_seq: 1
+              to_seq: 1
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      summary: {type: string}
+                    required:
+                      - summary
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data: {summary: summary_01}
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/memory/extract:
+    post:
+      tags:
+        - API11 AI 独立服务
+      operationId: postMemoryExtract
+      summary: 提取候选记忆，等待本人逐条确认
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                context: {$ref: '#/components/schemas/Context'}
+                turns:
+                  type: array
+                  items: {$ref: '#/components/schemas/Turn'}
+                  minItems: 1
+              required:
+                - context
+                - turns
+            example:
+              context:
+                task_id: task_01
+                now: '2026-12-16T09:40:00+08:00'
+                timezone: Asia/Shanghai
+                tools: []
+              turns:
+                - {role: user, text: 课间还有十分钟}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/MemoryInput'}
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example: {code: 0, message: success, data: [], request_id: req_01}
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/memory/conflicts:
+    post:
+      tags:
+        - API11 AI 独立服务
+      operationId: postMemoryConflicts
+      summary: 对比获准记忆并给出候选合并文案
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                context: {$ref: '#/components/schemas/Context'}
+                proposal: {$ref: '#/components/schemas/MemoryInput'}
+              required:
+                - context
+                - proposal
+            example:
+              context:
+                task_id: task_01
+                now: '2026-12-16T09:40:00+08:00'
+                timezone: Asia/Shanghai
+                tools: []
+              proposal: {category: category_01, content: 喜欢室内摄影}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      matches:
+                        type: array
+                        items: {type: string, minLength: 1}
+                      merged_suggestion: {type: string}
+                    required:
+                      - matches
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data: {matches: []}
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/activities/recommend:
+    post:
+      tags:
+        - API11 AI 独立服务
+      operationId: postActivitiesRecommend
+      summary: 基于活动库生成候选，不自行分配业务ID
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                context: {$ref: '#/components/schemas/Context'}
+                filters: {$ref: '#/components/schemas/Filters'}
+                templates:
+                  type: array
+                  items: {$ref: '#/components/schemas/Template'}
+              required:
+                - context
+                - filters
+                - templates
+            example:
+              context:
+                task_id: task_01
+                now: '2026-12-16T09:40:00+08:00'
+                timezone: Asia/Shanghai
+                tools: []
+              filters: {}
+              templates: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Activity'}
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example: {code: 0, message: success, data: [], request_id: req_01}
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/feedback/analyze:
+    post:
+      tags:
+        - API11 AI 独立服务
+      operationId: postFeedbackAnalyze
+      summary: 分类并按需给出可跳过追问，不自行保存记忆
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                context: {$ref: '#/components/schemas/Context'}
+                feedback: {$ref: '#/components/schemas/Feedback'}
+              required:
+                - context
+                - feedback
+            example:
+              context:
+                task_id: task_01
+                now: '2026-12-16T09:40:00+08:00'
+                timezone: Asia/Shanghai
+                tools: []
+              feedback:
+                id: id_01
+                recommendation_id: recommendation_id_01
+                outcome: completed
+                entry: {allow_personalization: false, rating: 1}
+                version: 1
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data: {$ref: '#/components/schemas/Analysis'}
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data: {class: temporary}
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/care/evaluate:
+    post:
+      tags:
+        - API11 AI 独立服务
+      operationId: postCareEvaluate
+      summary: 判断本次是否值得发送，可明确跳过
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                context: {$ref: '#/components/schemas/Context'}
+                trigger: {type: string}
+              required:
+                - context
+                - trigger
+            example:
+              context:
+                task_id: task_01
+                now: '2026-12-16T09:40:00+08:00'
+                timezone: Asia/Shanghai
+                tools: []
+              trigger: trigger_01
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data: {$ref: '#/components/schemas/CareDecision'}
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data: {send: false, reason_code: reason_code_01}
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/care/generate:
+    post:
+      tags:
+        - API11 AI 独立服务
+      operationId: postCareGenerate
+      summary: 生成关怀候选内容，后端复核后才投递
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                context: {$ref: '#/components/schemas/Context'}
+                reason_code: {type: string}
+              required:
+                - context
+                - reason_code
+            example:
+              context:
+                task_id: task_01
+                now: '2026-12-16T09:40:00+08:00'
+                timezone: Asia/Shanghai
+                tools: []
+              reason_code: reason_code_01
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      blocks:
+                        type: array
+                        items: {$ref: '#/components/schemas/Block'}
+                        minItems: 1
+                    required:
+                      - blocks
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data: {blocks: [{block_id: block_id_01, type: text, data: {text: 课间想试试拍照吗？}}]}
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/timetable/recognize:
+    post:
+      tags:
+        - API11 AI 独立服务
+      operationId: postTimetableRecognize
+      summary: 返回结构化课程草稿及不确定字段，待用户校对
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                context: {$ref: '#/components/schemas/Context'}
+                images:
+                  type: array
+                  items: {$ref: '#/components/schemas/Access'}
+                  minItems: 1
+                semester: {$ref: '#/components/schemas/Term'}
+              required:
+                - context
+                - images
+                - semester
+            example:
+              context:
+                task_id: task_01
+                now: '2026-12-16T09:40:00+08:00'
+                timezone: Asia/Shanghai
+                tools: []
+              images:
+                - {url: 'https://example.invalid/photo', expires_at: '2026-12-16T10:00:00+08:00'}
+              semester:
+                id: id_01
+                details:
+                  name: 摄影
+                  starts_on: '2026-12-14'
+                  weeks: 20
+                  timezone: Asia/Shanghai
+                  slots:
+                    - {slot: 1, start: '09:40', end: '10:00'}
+                version: 1
+      responses:
+        '202':
+          description: 异步任务已受理
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data: {$ref: '#/components/schemas/Recognition'}
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data:
+                  courses:
+                    - {name: 摄影, times: [{weekday: 1}]}
+                  issues:
+                    - {field: 'courses[0].times[0].weeks', reason: 周次不清晰}
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/schedules/parse:
+    post:
+      tags:
+        - API11 AI 独立服务
+      operationId: postSchedulesParse
+      summary: 解析日程操作，范围不明时返回澄清问题
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                context: {$ref: '#/components/schemas/Context'}
+                text: {type: string}
+              required:
+                - context
+                - text
+            example:
+              context:
+                task_id: task_01
+                now: '2026-12-16T09:40:00+08:00'
+                timezone: Asia/Shanghai
+                tools: []
+              text: 课间还有十分钟
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data: {$ref: '#/components/schemas/Intent'}
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data: {operation: create, clarify: 想安排在哪一天？}
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/tasks:
+    post:
+      tags:
+        - API11 AI 独立服务
+      operationId: postTasks
+      summary: 仅接受双方注册、有输入输出契约的扩展类型
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                context: {$ref: '#/components/schemas/Context'}
+                task_type: {type: string}
+                input: {type: object}
+              required:
+                - context
+                - task_type
+                - input
+            example:
+              context:
+                task_id: task_01
+                now: '2026-12-16T09:40:00+08:00'
+                timezone: Asia/Shanghai
+                tools: []
+              task_type: task_type_01
+              input: {}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data: {$ref: '#/components/schemas/TaskResult'}
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data: {task_id: task_01, status: queued}
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /internal/v1/tasks/{id}:
+    get:
+      tags:
+        - API11 AI 独立服务
+      operationId: getTasksId
+      summary: 同任务范围查询异步扩展任务，不扩大授权
+      security:
+        - {ServiceJWT: [], TaskGrant: []}
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  code: {type: integer, minimum: 0, const: 0}
+                  message: {type: string}
+                  data: {$ref: '#/components/schemas/TaskResult'}
+                  request_id: {type: string, minLength: 1}
+                required:
+                  - code
+                  - message
+                  - data
+                  - request_id
+              example:
+                code: 0
+                message: success
+                data: {task_id: task_01, status: queued}
+                request_id: req_01
+        default:
+          description: 错误码见 error-codes.md。SSE 建连后的错误使用 error 事件
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
+              example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+components:
+  securitySchemes:
+    ServiceJWT: {type: http, scheme: bearer, bearerFormat: JWT}
+    TaskGrant: {type: apiKey, in: header, name: X-Task-Grant}
+  schemas:
+    ServiceError:
+      type: object
+      additionalProperties: false
+      properties:
+        code: {type: integer, minimum: 1, description: 稳定业务错误编号，见 error-codes.md}
+        message: {type: string}
+        data: {type: 'null'}
+        request_id: {type: string, minLength: 1}
+      required:
+        - code
+        - message
+        - data
+        - request_id
+    Capabilities:
+      type: object
+      additionalProperties: false
+      properties:
+        protocol_version: {type: string}
+        capabilities:
+          type: object
+          additionalProperties: {type: boolean}
+        max_images: {type: integer, minimum: 0}
+        max_context_tokens: {type: integer, minimum: 1}
+        block_types:
+          type: array
+          items: {type: string}
+      required:
+        - protocol_version
+        - capabilities
+        - max_images
+        - max_context_tokens
+        - block_types
+    ServiceVersion:
+      type: object
+      additionalProperties: false
+      properties:
+        protocol_version: {type: string}
+        service_version: {type: string}
+      required:
+        - protocol_version
+        - service_version
+    Chat:
+      type: object
+      additionalProperties: false
+      properties:
+        context: {$ref: '#/components/schemas/Context'}
+        history:
+          type: array
+          items: {$ref: '#/components/schemas/Turn'}
+        summary: {type: string}
+        input: {$ref: '#/components/schemas/Turn'}
+      required:
+        - context
+        - history
+        - input
+    Context:
+      type: object
+      additionalProperties: false
+      properties:
+        task_id: {type: string, minLength: 1}
+        now: {type: string, format: date-time}
+        timezone: {type: string}
+        preferences:
+          type: array
+          items: {type: string}
+        scene: {$ref: '#/components/schemas/Scene'}
+        health: {$ref: '#/components/schemas/Health'}
+        memories:
+          type: array
+          items: {$ref: '#/components/schemas/Memory'}
+        tools:
+          type: array
+          items: {type: string}
+      required:
+        - task_id
+        - now
+        - timezone
+        - tools
+    Scene:
+      type: object
+      additionalProperties: false
+      properties:
+        scene:
+          type: string
+          enum:
+            - in_class
+            - class_break
+            - lunch_break
+            - free_time
+            - self_study
+            - exam
+            - personal_event
+            - classes_finished
+            - unknown
+        until: {type: string, format: date-time}
+        muted: {type: boolean}
+      required:
+        - scene
+        - muted
+    Health:
+      type: object
+      additionalProperties: false
+      properties:
+        day: {type: string, format: date}
+        values:
+          type: array
+          items: {$ref: '#/components/schemas/Value'}
+      required:
+        - day
+        - values
+    Value:
+      type: object
+      additionalProperties: false
+      properties:
+        metric: {type: string, enum: [sleep_duration, heart_rate, steps, activity_duration]}
+        value: {type: number}
+        unit: {type: string}
+        status:
+          type: string
+          enum:
+            - available
+            - partial
+            - missing
+            - outdated
+            - insufficient_data
+            - incomparable
+        source: {type: string}
+        measured_at: {type: string, format: date-time}
+        synced_at: {type: string, format: date-time}
+      required:
+        - metric
+        - unit
+        - status
+        - source
+    Memory:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, minLength: 1}
+        content: {type: string}
+        category: {type: string}
+        source: {type: string, enum: [manual, chat, feedback, edit]}
+        confirmed_at: {type: string, format: date-time}
+        valid_until: {type: string, format: date-time}
+        status: {type: string, enum: [active, review, expired]}
+        version: {type: integer, minimum: 1}
+      required:
+        - id
+        - content
+        - category
+        - source
+        - confirmed_at
+        - status
+        - version
+    Turn:
+      type: object
+      additionalProperties: false
+      properties:
+        role: {type: string, enum: [user, assistant, system]}
+        text: {type: string}
+        images:
+          type: array
+          items: {$ref: '#/components/schemas/Access'}
+      required:
+        - role
+        - text
+    Access:
+      type: object
+      additionalProperties: false
+      properties:
+        url: {type: string}
+        expires_at: {type: string, format: date-time}
+      required:
+        - url
+        - expires_at
+    MemoryInput:
+      type: object
+      additionalProperties: false
+      properties:
+        category: {type: string}
+        content: {type: string}
+        valid_until: {type: string, format: date-time}
+      required:
+        - category
+        - content
+    Filters:
+      type: object
+      additionalProperties: false
+      properties:
+        available_minutes: {type: integer, minimum: 1}
+        location: {type: string}
+        intensity: {type: string}
+        social_mode: {type: string}
+        energy_level: {type: string}
+        interests:
+          type: array
+          items: {type: string}
+        explore_new: {type: boolean}
+        description: {type: string}
+    Template:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, minLength: 1}
+        category_id: {type: string, minLength: 1}
+        title: {type: string}
+        duration_minutes: {type: integer, minimum: 1}
+        instructions: {type: string}
+      required:
+        - id
+        - category_id
+        - title
+        - duration_minutes
+        - instructions
+    Activity:
+      type: object
+      additionalProperties: false
+      properties:
+        title: {type: string}
+        instructions: {type: string}
+        duration_minutes: {type: integer, minimum: 1}
+        rationale: {type: string}
+        category_id: {type: string, minLength: 1}
+        direction: {type: string, enum: [familiar, related, discovery]}
+        intensity: {type: string}
+        scene: {type: string}
+        materials:
+          type: array
+          items: {type: string}
+      required:
+        - title
+        - instructions
+        - duration_minutes
+        - rationale
+        - category_id
+        - direction
+    Feedback:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, minLength: 1}
+        recommendation_id: {type: string, minLength: 1}
+        outcome: {type: string, enum: [completed, cancelled, skipped]}
+        entry: {$ref: '#/components/schemas/FeedbackInput'}
+        version: {type: integer, minimum: 1}
+      required:
+        - id
+        - recommendation_id
+        - outcome
+        - entry
+        - version
+    FeedbackInput:
+      type: object
+      additionalProperties: false
+      properties:
+        rating: {type: integer, minimum: 1, maximum: 4}
+        tag_ids:
+          type: array
+          items: {type: string, minLength: 1}
+          minItems: 1
+        text: {type: string, minLength: 1}
+        allow_personalization: {type: boolean}
+      required:
+        - allow_personalization
+      anyOf:
+        - {required: [rating]}
+        - {required: [tag_ids]}
+        - {required: [text]}
+    Analysis:
+      type: object
+      additionalProperties: false
+      properties:
+        class: {type: string, enum: [temporary, preference, environment, time, quality]}
+        followup: {type: string}
+        suggestion: {$ref: '#/components/schemas/MemoryInput'}
+      required:
+        - class
+    CareDecision:
+      type: object
+      additionalProperties: false
+      properties:
+        send: {type: boolean}
+        reason_code: {type: string}
+      required:
+        - send
+        - reason_code
+    Block:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          properties:
+            block_id: {type: string, minLength: 1}
+            type: {type: string, const: text}
+            data: {$ref: '#/components/schemas/BlockText'}
+          required:
+            - block_id
+            - type
+            - data
+        - type: object
+          additionalProperties: false
+          properties:
+            block_id: {type: string, minLength: 1}
+            type: {type: string, const: health_card}
+            data: {$ref: '#/components/schemas/Health'}
+          required:
+            - block_id
+            - type
+            - data
+        - type: object
+          additionalProperties: false
+          properties:
+            block_id: {type: string, minLength: 1}
+            type: {type: string, const: activity_card}
+            data: {$ref: '#/components/schemas/Activity'}
+          required:
+            - block_id
+            - type
+            - data
+        - type: object
+          additionalProperties: false
+          properties:
+            block_id: {type: string, minLength: 1}
+            type: {type: string, const: schedule_card}
+            data: {$ref: '#/components/schemas/Card'}
+          required:
+            - block_id
+            - type
+            - data
+        - type: object
+          additionalProperties: false
+          properties:
+            block_id: {type: string, minLength: 1}
+            type: {type: string, const: memory_card}
+            data: {$ref: '#/components/schemas/Card'}
+          required:
+            - block_id
+            - type
+            - data
+        - type: object
+          additionalProperties: false
+          properties:
+            block_id: {type: string, minLength: 1}
+            type: {type: string, const: profile_card}
+            data: {$ref: '#/components/schemas/Card'}
+          required:
+            - block_id
+            - type
+            - data
+        - type: object
+          additionalProperties: false
+          properties:
+            block_id: {type: string, minLength: 1}
+            type: {type: string, const: feedback_card}
+            data: {$ref: '#/components/schemas/Card'}
+          required:
+            - block_id
+            - type
+            - data
+        - type: object
+          additionalProperties: false
+          properties:
+            block_id: {type: string, minLength: 1}
+            type: {type: string, const: suggested_actions}
+            data: {$ref: '#/components/schemas/Suggested'}
+          required:
+            - block_id
+            - type
+            - data
+    BlockText:
+      type: object
+      additionalProperties: false
+      properties:
+        text: {type: string}
+      required:
+        - text
+    Card:
+      type: object
+      additionalProperties: false
+      properties:
+        operation: {type: string}
+        fields:
+          type: object
+          additionalProperties: true
+          description: 按 operation 区分的预览差异或反馈选项。写入类只展示业务后端核验过的预览。
+        preview_id: {type: string, minLength: 1}
+      required:
+        - operation
+        - fields
+    Suggested:
+      type: object
+      additionalProperties: false
+      properties:
+        actions:
+          type: array
+          items: {type: string}
+          minItems: 1
+      required:
+        - actions
+    Term:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, minLength: 1}
+        details: {$ref: '#/components/schemas/TermInput'}
+        version: {type: integer, minimum: 1}
+      required:
+        - id
+        - details
+        - version
+    TermInput:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string}
+        starts_on: {type: string, format: date}
+        weeks: {type: integer, minimum: 1}
+        timezone: {type: string}
+        slots:
+          type: array
+          items: {$ref: '#/components/schemas/Slot'}
+          minItems: 1
+      required:
+        - name
+        - starts_on
+        - weeks
+        - timezone
+        - slots
+    Slot:
+      type: object
+      additionalProperties: false
+      properties:
+        slot: {type: integer, minimum: 1}
+        start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+      required:
+        - slot
+        - start
+        - end
+    Recognition:
+      type: object
+      additionalProperties: false
+      properties:
+        courses:
+          type: array
+          items: {$ref: '#/components/schemas/DraftCourse'}
+        issues:
+          type: array
+          items: {$ref: '#/components/schemas/Issue'}
+      required:
+        - courses
+        - issues
+    Course:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string}
+        teacher: {type: string}
+        times:
+          type: array
+          items: {$ref: '#/components/schemas/ClassTime'}
+          minItems: 1
+      required:
+        - name
+        - times
+    ClassTime:
+      type: object
+      additionalProperties: false
+      properties:
+        weekday: {type: integer, minimum: 1, maximum: 7}
+        first_slot: {type: integer, minimum: 1}
+        last_slot: {type: integer, minimum: 1}
+        weeks:
+          type: array
+          items: {type: integer, minimum: 1}
+          minItems: 1
+        location: {type: string}
+      required:
+        - weekday
+        - first_slot
+        - last_slot
+        - weeks
+    Issue:
+      type: object
+      additionalProperties: false
+      properties:
+        field: {type: string}
+        reason: {type: string}
+        confidence: {type: number, minimum: 0, maximum: 1}
+      required:
+        - field
+        - reason
+    Intent:
+      type: object
+      additionalProperties: false
+      properties:
+        operation: {type: string, enum: [create, update, delete]}
+        event_id: {type: string, minLength: 1}
+        draft: {$ref: '#/components/schemas/EventInput'}
+        scope: {type: string, enum: [single, future, all]}
+        clarify: {type: string}
+      required:
+        - operation
+    EventInput:
+      type: object
+      additionalProperties: false
+      properties:
+        title: {type: string}
+        start: {type: string, format: date-time}
+        end: {type: string, format: date-time}
+        timezone: {type: string}
+        repeat: {$ref: '#/components/schemas/Repeat'}
+        reminder_minutes: {type: integer, minimum: 0}
+        mute_care: {type: boolean}
+        location: {type: string}
+      required:
+        - title
+        - start
+        - end
+        - timezone
+        - mute_care
+    Repeat:
+      type: object
+      additionalProperties: false
+      properties:
+        frequency: {type: string, enum: [daily, weekly]}
+        weekdays:
+          type: array
+          items: {type: integer, minimum: 1, maximum: 7}
+          minItems: 1
+        until: {type: string, format: date}
+      required:
+        - frequency
+    TaskResult:
+      type: object
+      additionalProperties: false
+      properties:
+        task_id: {type: string, minLength: 1}
+        status: {type: string, enum: [queued, running, completed, failed]}
+        output: {type: object}
+      required:
+        - task_id
+        - status
+    DraftTime:
+      type: object
+      additionalProperties: false
+      properties:
+        weekday: {type: integer, minimum: 1, maximum: 7}
+        first_slot: {type: integer, minimum: 1}
+        last_slot: {type: integer, minimum: 1}
+        weeks:
+          type: array
+          items: {type: integer, minimum: 1}
+          minItems: 1
+        location: {type: string}
+    DraftCourse:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, minLength: 1}
+        name: {type: string, minLength: 1}
+        teacher: {type: string, minLength: 1}
+        times:
+          type: array
+          items: {$ref: '#/components/schemas/DraftTime'}

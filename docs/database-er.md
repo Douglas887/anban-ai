@@ -54,6 +54,10 @@ erDiagram
         bigint user_id FK
         bigint device_id FK
     }
+    idempotency_records {
+        bigint id PK
+        bigint user_id FK
+    }
     users ||..o{ user_roles : user_id
     roles ||..o{ user_roles : role_id
     users ||..o{ user_devices : user_id
@@ -61,6 +65,7 @@ erDiagram
     user_devices ||..o{ user_sessions : device_id
     users |o..o{ login_logs : user_id
     user_devices |o..o{ login_logs : device_id
+    users ||..o{ idempotency_records : user_id
 ```
 
 ## D02 个人资料与偏好
@@ -164,6 +169,15 @@ erDiagram
         bigint id PK
         bigint user_id FK
     }
+    health_record_corrections {
+        bigint id PK
+        bigint user_id FK
+        bigint source_id FK
+    }
+    manual_health_records {
+        bigint id PK
+        bigint user_id FK
+    }
     external_authorizations ||..o{ health_data_sources : authorization_id
     health_data_sources ||..o{ sleep_records : source_id
     health_data_sources ||..o{ heart_rate_records : source_id
@@ -171,6 +185,9 @@ erDiagram
     health_data_sources ||..o{ activity_records : source_id
     users ||..o{ health_daily_summaries : user_id
     users ||..o{ health_baselines : user_id
+    users ||..o{ health_record_corrections : user_id
+    health_data_sources ||..o{ health_record_corrections : source_id
+    users ||..o{ manual_health_records : user_id
 ```
 
 ## D05 课表与个人日程
@@ -203,6 +220,14 @@ erDiagram
         bigint id PK
         bigint user_id FK
     }
+    timetable_import_tasks {
+        bigint id PK
+        bigint semester_id FK
+    }
+    personal_event_exceptions {
+        bigint id PK
+        bigint event_id FK
+    }
     users ||..o{ semesters : user_id
     semesters ||..o{ class_time_slots : semester_id
     semesters ||..o{ courses : semester_id
@@ -211,6 +236,8 @@ erDiagram
     class_time_slots ||..o{ course_schedules : last_slot_id
     course_schedules ||..o{ schedule_exceptions : schedule_id
     users ||..o{ personal_events : user_id
+    semesters ||..o{ timetable_import_tasks : semester_id
+    personal_events ||..o{ personal_event_exceptions : event_id
 ```
 
 ## D06 对话与公共文件
@@ -225,6 +252,8 @@ erDiagram
     messages {
         bigint id PK
         bigint conversation_id FK
+        bigint parent_message_id FK
+        bigint generation_task_id FK
     }
     message_attachments {
         bigint id PK
@@ -239,6 +268,11 @@ erDiagram
         bigint id PK
         bigint conversation_id FK
     }
+    ai_generation_tasks {
+        bigint id PK
+        bigint conversation_id FK
+        bigint input_message_id FK
+    }
     files {
         bigint id PK
         bigint user_id FK
@@ -250,10 +284,14 @@ erDiagram
     users ||..o{ conversations : user_id
     users |o..o| conversations : main_owner_id
     conversations ||..o{ messages : conversation_id
+    messages |o..o{ messages : parent_message_id
+    ai_generation_tasks |o..o| messages : generation_task_id
     messages ||..o{ message_attachments : message_id
     files ||..o{ message_attachments : file_id
     messages ||..o{ message_actions : message_id
     conversations ||..o{ conversation_summaries : conversation_id
+    conversations ||..o{ ai_generation_tasks : conversation_id
+    messages ||..o{ ai_generation_tasks : input_message_id
     users ||..o{ files : user_id
     files ||..o{ file_references : file_id
 ```
@@ -308,6 +346,7 @@ erDiagram
     user_activities {
         bigint id PK
         bigint recommendation_id FK
+        bigint planned_event_id FK
     }
     activity_status_logs {
         bigint id PK
@@ -330,18 +369,26 @@ erDiagram
         bigint user_id FK
         bigint achievement_id FK
     }
+    activity_favorites {
+        bigint id PK
+        bigint user_id FK
+        bigint recommendation_id FK
+    }
     activity_categories ||..o{ activity_templates : category_id
     users ||..o{ activity_recommendations : user_id
     activity_templates |o..o{ activity_recommendations : template_id
     messages |o..o{ activity_recommendations : message_id
     activity_categories ||..o{ activity_recommendations : category_id
     activity_recommendations ||..o| user_activities : recommendation_id
+    personal_events |o..o| user_activities : planned_event_id
     user_activities ||..o{ activity_status_logs : activity_id
     user_activities ||..o| activity_checkins : activity_id
     user_activities ||..o{ activity_health_links : activity_id
     health_data_sources ||..o{ activity_health_links : source_id
     users ||..o{ user_achievements : user_id
     achievements ||..o{ user_achievements : achievement_id
+    users ||..o{ activity_favorites : user_id
+    activity_recommendations ||..o{ activity_favorites : recommendation_id
 ```
 
 ## D09 行动反馈
