@@ -1,0 +1,15 @@
+# Publish the privacy page without copying private engineering documents.
+title: "安伴 Anban AI 隐私政策"
+lang: zh-CN
+exclude:
+  - docs
+  - backend
+  - README.md
+  - AGENTS.md
+  - package.json
+  - package-lock.json
+  - node_modules
+  - .env
+  - .env.example
+  - .local
+  - private-data
