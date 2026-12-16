@@ -20,6 +20,11 @@
 | 对话、工具调用和主动关怀如何跨模块协作 | [系统架构](docs/architecture.md) |
 | 哪些技术已经选定，哪些仍由各模块决定 | [技术选型](docs/tech-stack.md) |
 | 谁负责什么，首次联调怎样交接 | [团队协作](docs/team-workflow.md) |
+| 十个业务域如何划分，数据如何保存和清理 | [数据库总体设计](docs/database-design.md) |
+| 每张候选表有哪些字段、索引和约束 | [数据字典](docs/database-dictionary.md) |
+| 跨模块数据如何关联 | [数据库 ER 图](docs/database-er.md) |
+
+数据库文档是评审稿，覆盖 D01–D10 的 59 张候选表。表结构尚未实施，接口字段由三方另行约定。
 
 ## 团队分工
 

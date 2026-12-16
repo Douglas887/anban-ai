@@ -1,0 +1,417 @@
+# 数据库实体关系图 · 设计稿
+
+[数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。所有图均表示拟议关系。
+
+## 跨域总览
+
+箭头表示数据流或依赖。分域 ER 图只展开本域主键、外键和直接关联。连线标注子表字段，另一端的单线或分叉表示最多一行或多行，圆圈表示允许缺失。跨域表在所属章节展开。多态文件引用的业务目标由服务端校验，不绘制成物理外键。
+
+```mermaid
+flowchart TD
+    D01[账号与认证] --> D02[资料与偏好]
+    D01 --> D03[授权与同步]
+    D03 --> D04[穿戴记录与基线]
+    D01 --> D05[课表与日程]
+    D02 --> D06[对话与文件]
+    D04 --> D06
+    D05 --> D06
+    D06 <--> D07[长期记忆]
+    D06 --> D08[探索与行动]
+    D04 --> D08
+    D08 --> D09[反馈]
+    D09 --> D07
+    D02 --> D10[关怀与通知]
+    D05 --> D10
+    D10 --> D06
+```
+
+## D01 账号与认证
+
+```mermaid
+erDiagram
+    users {
+        bigint id PK
+    }
+    roles {
+        bigint id PK
+    }
+    user_roles {
+        bigint id PK
+        bigint user_id FK
+        bigint role_id FK
+    }
+    user_devices {
+        bigint id PK
+        bigint user_id FK
+    }
+    user_sessions {
+        bigint id PK
+        bigint user_id FK
+        bigint device_id FK
+    }
+    login_logs {
+        bigint id PK
+        bigint user_id FK
+        bigint device_id FK
+    }
+    users ||..o{ user_roles : user_id
+    roles ||..o{ user_roles : role_id
+    users ||..o{ user_devices : user_id
+    users ||..o{ user_sessions : user_id
+    user_devices ||..o{ user_sessions : device_id
+    users |o..o{ login_logs : user_id
+    user_devices |o..o{ login_logs : device_id
+```
+
+## D02 个人资料与偏好
+
+```mermaid
+erDiagram
+    user_profiles {
+        bigint id PK
+        bigint user_id FK
+        bigint avatar_id FK
+    }
+    interest_categories {
+        bigint id PK
+    }
+    interests {
+        bigint id PK
+        bigint category_id FK
+    }
+    user_interests {
+        bigint id PK
+        bigint user_id FK
+        bigint interest_id FK
+    }
+    goals {
+        bigint id PK
+    }
+    user_goals {
+        bigint id PK
+        bigint user_id FK
+        bigint goal_id FK
+    }
+    user_settings {
+        bigint id PK
+        bigint user_id FK
+    }
+    users ||..o| user_profiles : user_id
+    files |o..o{ user_profiles : avatar_id
+    interest_categories ||..o{ interests : category_id
+    users ||..o{ user_interests : user_id
+    interests |o..o{ user_interests : interest_id
+    users ||..o{ user_goals : user_id
+    goals |o..o{ user_goals : goal_id
+    users ||..o| user_settings : user_id
+```
+
+## D03 第三方授权与同步
+
+```mermaid
+erDiagram
+    external_authorizations {
+        bigint id PK
+        bigint user_id FK
+    }
+    authorization_credentials {
+        bigint id PK
+        bigint authorization_id FK
+    }
+    health_sync_tasks {
+        bigint id PK
+        bigint authorization_id FK
+    }
+    health_sync_logs {
+        bigint id PK
+        bigint task_id FK
+    }
+    users ||..o{ external_authorizations : user_id
+    external_authorizations ||..o| authorization_credentials : authorization_id
+    external_authorizations ||..o{ health_sync_tasks : authorization_id
+    health_sync_tasks ||..o{ health_sync_logs : task_id
+```
+
+## D04 穿戴记录与个人基线
+
+```mermaid
+erDiagram
+    health_data_sources {
+        bigint id PK
+        bigint authorization_id FK
+    }
+    sleep_records {
+        bigint id PK
+        bigint source_id FK
+    }
+    heart_rate_records {
+        bigint id PK
+        bigint source_id FK
+    }
+    step_records {
+        bigint id PK
+        bigint source_id FK
+    }
+    activity_records {
+        bigint id PK
+        bigint source_id FK
+    }
+    health_daily_summaries {
+        bigint id PK
+        bigint user_id FK
+    }
+    health_baselines {
+        bigint id PK
+        bigint user_id FK
+    }
+    external_authorizations ||..o{ health_data_sources : authorization_id
+    health_data_sources ||..o{ sleep_records : source_id
+    health_data_sources ||..o{ heart_rate_records : source_id
+    health_data_sources ||..o{ step_records : source_id
+    health_data_sources ||..o{ activity_records : source_id
+    users ||..o{ health_daily_summaries : user_id
+    users ||..o{ health_baselines : user_id
+```
+
+## D05 课表与个人日程
+
+```mermaid
+erDiagram
+    semesters {
+        bigint id PK
+        bigint user_id FK
+    }
+    class_time_slots {
+        bigint id PK
+        bigint semester_id FK
+    }
+    courses {
+        bigint id PK
+        bigint semester_id FK
+    }
+    course_schedules {
+        bigint id PK
+        bigint course_id FK
+        bigint first_slot_id FK
+        bigint last_slot_id FK
+    }
+    schedule_exceptions {
+        bigint id PK
+        bigint schedule_id FK
+    }
+    personal_events {
+        bigint id PK
+        bigint user_id FK
+    }
+    users ||..o{ semesters : user_id
+    semesters ||..o{ class_time_slots : semester_id
+    semesters ||..o{ courses : semester_id
+    courses ||..o{ course_schedules : course_id
+    class_time_slots ||..o{ course_schedules : first_slot_id
+    class_time_slots ||..o{ course_schedules : last_slot_id
+    course_schedules ||..o{ schedule_exceptions : schedule_id
+    users ||..o{ personal_events : user_id
+```
+
+## D06 对话与公共文件
+
+```mermaid
+erDiagram
+    conversations {
+        bigint id PK
+        bigint user_id FK
+        bigint main_owner_id FK
+    }
+    messages {
+        bigint id PK
+        bigint conversation_id FK
+    }
+    message_attachments {
+        bigint id PK
+        bigint message_id FK
+        bigint file_id FK
+    }
+    message_actions {
+        bigint id PK
+        bigint message_id FK
+    }
+    conversation_summaries {
+        bigint id PK
+        bigint conversation_id FK
+    }
+    files {
+        bigint id PK
+        bigint user_id FK
+    }
+    file_references {
+        bigint id PK
+        bigint file_id FK
+    }
+    users ||..o{ conversations : user_id
+    users |o..o| conversations : main_owner_id
+    conversations ||..o{ messages : conversation_id
+    messages ||..o{ message_attachments : message_id
+    files ||..o{ message_attachments : file_id
+    messages ||..o{ message_actions : message_id
+    conversations ||..o{ conversation_summaries : conversation_id
+    users ||..o{ files : user_id
+    files ||..o{ file_references : file_id
+```
+
+## D07 候选记忆与长期记忆
+
+```mermaid
+erDiagram
+    memory_candidates {
+        bigint id PK
+        bigint user_id FK
+        bigint message_id FK
+        bigint feedback_id FK
+        bigint target_id FK
+    }
+    user_memories {
+        bigint id PK
+        bigint user_id FK
+    }
+    memory_change_logs {
+        bigint id PK
+        bigint memory_id FK
+        bigint candidate_id FK
+    }
+    users ||..o{ memory_candidates : user_id
+    messages |o..o{ memory_candidates : message_id
+    user_feedback |o..o{ memory_candidates : feedback_id
+    user_memories |o..o{ memory_candidates : target_id
+    users ||..o{ user_memories : user_id
+    user_memories ||..o{ memory_change_logs : memory_id
+    memory_candidates |o..o{ memory_change_logs : candidate_id
+```
+
+## D08 兴趣探索与行动
+
+```mermaid
+erDiagram
+    activity_categories {
+        bigint id PK
+    }
+    activity_templates {
+        bigint id PK
+        bigint category_id FK
+    }
+    activity_recommendations {
+        bigint id PK
+        bigint user_id FK
+        bigint template_id FK
+        bigint message_id FK
+        bigint category_id FK
+    }
+    user_activities {
+        bigint id PK
+        bigint recommendation_id FK
+    }
+    activity_status_logs {
+        bigint id PK
+        bigint activity_id FK
+    }
+    activity_checkins {
+        bigint id PK
+        bigint activity_id FK
+    }
+    activity_health_links {
+        bigint id PK
+        bigint activity_id FK
+        bigint source_id FK
+    }
+    achievements {
+        bigint id PK
+    }
+    user_achievements {
+        bigint id PK
+        bigint user_id FK
+        bigint achievement_id FK
+    }
+    activity_categories ||..o{ activity_templates : category_id
+    users ||..o{ activity_recommendations : user_id
+    activity_templates |o..o{ activity_recommendations : template_id
+    messages |o..o{ activity_recommendations : message_id
+    activity_categories ||..o{ activity_recommendations : category_id
+    activity_recommendations ||..o| user_activities : recommendation_id
+    user_activities ||..o{ activity_status_logs : activity_id
+    user_activities ||..o| activity_checkins : activity_id
+    user_activities ||..o{ activity_health_links : activity_id
+    health_data_sources ||..o{ activity_health_links : source_id
+    users ||..o{ user_achievements : user_id
+    achievements ||..o{ user_achievements : achievement_id
+```
+
+## D09 行动反馈
+
+```mermaid
+erDiagram
+    user_feedback {
+        bigint id PK
+        bigint recommendation_id FK
+    }
+    feedback_tags {
+        bigint id PK
+    }
+    feedback_tag_relations {
+        bigint id PK
+        bigint feedback_id FK
+        bigint tag_id FK
+    }
+    feedback_analysis {
+        bigint id PK
+        bigint feedback_id FK
+        bigint followup_message_id FK
+    }
+    activity_recommendations ||..o| user_feedback : recommendation_id
+    user_feedback ||..o{ feedback_tag_relations : feedback_id
+    feedback_tags ||..o{ feedback_tag_relations : tag_id
+    user_feedback ||..o| feedback_analysis : feedback_id
+    messages |o..o{ feedback_analysis : followup_message_id
+```
+
+## D10 主动关怀与通知
+
+```mermaid
+erDiagram
+    care_rules {
+        bigint id PK
+    }
+    care_tasks {
+        bigint id PK
+        bigint user_id FK
+        bigint rule_id FK
+    }
+    care_decision_logs {
+        bigint id PK
+        bigint task_id FK
+    }
+    notifications {
+        bigint id PK
+        bigint user_id FK
+        bigint care_task_id FK
+        bigint message_id FK
+    }
+    notification_deliveries {
+        bigint id PK
+        bigint notification_id FK
+        bigint push_device_id FK
+    }
+    push_devices {
+        bigint id PK
+        bigint device_id FK
+        bigint session_id FK
+    }
+    users ||..o{ care_tasks : user_id
+    care_rules ||..o{ care_tasks : rule_id
+    care_tasks ||..o{ care_decision_logs : task_id
+    users ||..o{ notifications : user_id
+    care_tasks |o..o| notifications : care_task_id
+    messages |o..o{ notifications : message_id
+    notifications ||..o{ notification_deliveries : notification_id
+    push_devices ||..o{ notification_deliveries : push_device_id
+    user_devices ||..o{ push_devices : device_id
+    user_sessions ||..o{ push_devices : session_id
+```

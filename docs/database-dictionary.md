@@ -1,0 +1,763 @@
+# MySQL 数据字典 · 设计稿
+
+按 D01–D10 列出 59 张候选表。与[总体设计](database-design.md)及[关系图](database-er.md)配套阅读。列名、类型、索引和限制均为工程建议，尚无迁移。D04 为应用侧候选字段，不代表华为已开放对应数据。
+
+## 每表共有字段
+
+| 字段 | MySQL 类型 | 约束与用途 |
+| --- | --- | --- |
+| id | BIGINT UNSIGNED | 非空自增主键 PK，仅库内关联 |
+| created_at | DATETIME(3) | 非空，创建时写入 UTC 时间 |
+| updated_at | DATETIME(3) | 非空，写入时更新，追加日志初值等于创建时间 |
+
+以下各表只列专属字段。FK 均引用目标主键，每个外键需有以其开头的索引，已由联合索引覆盖时不重复建。唯一键也是索引。默认拒绝删除仍被引用的父记录，按总体设计在清理事务中先清理依赖或断开可空引用。可空字段默认 NULL，其余业务字段由服务端显式赋值。状态列的中文说明为取值语义，具体编码在迁移前统一。
+
+单列外键仅保证目标存在。服务端还要验证同一用户、授权代次和业务状态。所有 JSON 在写入前按其用途校验结构，不存整份供应商响应。
+
+## D01 账号与认证
+
+### users · 登录身份
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| public_id | VARCHAR(36) | 否 | 公开标识 |
+| username | VARCHAR(50) | 否 | 规范化账号 |
+| password_hash | VARCHAR(255) | 否 | 口令哈希 |
+| status | VARCHAR(16) | 否 | 启用/停用/注销 |
+| auth_version | INT | 否 | 会话代次 |
+| last_login_at | DATETIME(3) | 是 | 最近登录 |
+| deleted_at | DATETIME(3) | 是 | 注销时间 |
+
+唯一`(public_id)`。唯一`(username)`。
+
+### roles · 角色定义
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| code | VARCHAR(24) | 否 | user或admin |
+| label | VARCHAR(40) | 否 | 角色名 |
+
+唯一`(code)`。
+
+### user_roles · 授予角色
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| role_id | BIGINT UNSIGNED | 否 | FK → roles.id（角色定义） |
+
+唯一`(user_id,role_id)`。
+
+### user_devices · 登录设备
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| installation_key | VARCHAR(64) | 否 | 安装标识摘要 |
+| label | VARCHAR(80) | 是 | 设备名 |
+| last_seen_at | DATETIME(3) | 否 | 最近活跃 |
+
+唯一`(user_id,installation_key)`。
+
+### user_sessions · 登录会话
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| device_id | BIGINT UNSIGNED | 否 | FK → user_devices.id（登录设备） |
+| auth_version | INT | 否 | 签发代次 |
+| refresh_hash | VARCHAR(64) | 否 | 刷新令牌摘要 |
+| expires_at | DATETIME(3) | 否 | 刷新截止 |
+| revoked_at | DATETIME(3) | 是 | 撤销时间 |
+| revoke_reason | VARCHAR(32) | 是 | 撤销类别 |
+
+唯一`(user_id,auth_version)`。唯一`(refresh_hash)`。索引`(user_id,revoked_at)`。
+
+### login_logs · 登录事件
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 是 | FK → users.id（登录身份） |
+| device_id | BIGINT UNSIGNED | 是 | FK → user_devices.id（登录设备） |
+| result | VARCHAR(24) | 否 | 成功或失败类别 |
+| request_id | VARCHAR(36) | 否 | 请求标识 |
+
+唯一`(request_id)`。索引`(user_id,created_at)`。
+
+## D02 个人资料与偏好
+
+### user_profiles · 可选资料
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| nickname | VARCHAR(64) | 是 | 称呼 |
+| avatar_id | BIGINT UNSIGNED | 是 | FK → files.id（私有文件） |
+| grade | VARCHAR(32) | 是 | 年级 |
+| bio | TEXT | 是 | 自述 |
+
+唯一`(user_id)`。
+
+### interest_categories · 兴趣分类
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| code | VARCHAR(40) | 否 | 分类码 |
+| name | VARCHAR(64) | 否 | 名称 |
+
+唯一`(code)`。
+
+### interests · 预设兴趣
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| category_id | BIGINT UNSIGNED | 否 | FK → interest_categories.id（兴趣分类） |
+| name | VARCHAR(80) | 否 | 兴趣名 |
+
+唯一`(category_id,name)`。
+
+### user_interests · 个人兴趣
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| interest_id | BIGINT UNSIGNED | 是 | FK → interests.id（预设兴趣） |
+| custom_name | VARCHAR(80) | 是 | 个人标签 |
+| normalized_name | VARCHAR(80) | 否 | 归一名称 |
+
+唯一`(user_id,normalized_name)`。预设引用和自定义名称二选一。
+
+### goals · 预设目标
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| code | VARCHAR(40) | 否 | 目标码 |
+| name | VARCHAR(100) | 否 | 目标名称 |
+
+唯一`(code)`。
+
+### user_goals · 个人成长目标
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| goal_id | BIGINT UNSIGNED | 是 | FK → goals.id（预设目标） |
+| custom_text | VARCHAR(160) | 是 | 自定目标 |
+| normalized_name | VARCHAR(160) | 否 | 归一名称 |
+
+唯一`(user_id,normalized_name)`。预设和自定二选一。
+
+### user_settings · 陪伴设置
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| timezone | VARCHAR(64) | 否 | 时区 |
+| care_enabled | BOOLEAN | 否 | 主动关怀开关 |
+| care_types | JSON | 否 | 启用类型列表 |
+| daily_limit | INT | 否 | 每日上限 |
+| min_gap_min | INT | 否 | 间隔分钟 |
+| quiet_start | TIME | 是 | 静默开始 |
+| quiet_end | TIME | 是 | 静默结束 |
+| paused_until | DATETIME(3) | 是 | 暂停至 |
+| push_enabled | BOOLEAN | 否 | 系统通知意愿 |
+
+唯一`(user_id)`。静默时间成对填写，可跨午夜。
+
+## D03 第三方授权与同步
+
+### external_authorizations · 授权关系
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| provider | VARCHAR(32) | 否 | 服务商 |
+| subject_hash | VARCHAR(64) | 是 | 上游身份摘要 |
+| scopes | JSON | 否 | 获准范围 |
+| status | VARCHAR(20) | 否 | 有效/失效/撤回 |
+| generation | INT | 否 | 授权代次 |
+| revoked_at | DATETIME(3) | 是 | 撤权时间 |
+
+唯一`(user_id,provider)`。
+
+### authorization_credentials · 授权凭证
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| authorization_id | BIGINT UNSIGNED | 否 | FK → external_authorizations.id（授权关系） |
+| access_cipher | BLOB | 否 | 访问密文 |
+| refresh_cipher | BLOB | 是 | 刷新密文 |
+| key_ref | VARCHAR(128) | 否 | 密钥版本 |
+| expires_at | DATETIME(3) | 否 | 访问截止 |
+
+唯一`(authorization_id)`。
+
+### health_sync_tasks · 同步任务
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| authorization_id | BIGINT UNSIGNED | 否 | FK → external_authorizations.id（授权关系） |
+| generation | INT | 否 | 授权代次 |
+| metric | VARCHAR(24) | 否 | 数据类别 |
+| trigger_type | VARCHAR(24) | 否 | 首批/补齐/增量/手动/启动 |
+| range_start | DATETIME(3) | 否 | 窗口起 |
+| range_end | DATETIME(3) | 否 | 窗口止 |
+| cursor_value | TEXT | 是 | 分页位置 |
+| status | VARCHAR(20) | 否 | 排队/运行/完成/失败/取消 |
+| dedup_key | VARCHAR(64) | 否 | 逻辑任务摘要 |
+
+唯一`(dedup_key)`。索引`(authorization_id,metric,status)`。起点早于终点。
+
+### health_sync_logs · 同步尝试
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| task_id | BIGINT UNSIGNED | 否 | FK → health_sync_tasks.id（同步任务） |
+| attempt | INT | 否 | 尝试序号 |
+| finished_at | DATETIME(3) | 是 | 结束 |
+| received | INT | 否 | 读取数 |
+| applied | INT | 否 | 写入数 |
+| error_code | VARCHAR(64) | 是 | 脱敏失败码 |
+
+唯一`(task_id,attempt)`。
+
+## D04 穿戴记录与个人基线
+
+### health_data_sources · 采集来源
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| authorization_id | BIGINT UNSIGNED | 否 | FK → external_authorizations.id（授权关系） |
+| source_key | VARCHAR(64) | 否 | 来源摘要 |
+| device_label | VARCHAR(96) | 是 | 设备描述 |
+
+唯一`(authorization_id,source_key)`。
+
+### sleep_records · 睡眠明细
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| source_id | BIGINT UNSIGNED | 否 | FK → health_data_sources.id（采集来源） |
+| record_key | VARCHAR(64) | 否 | 稳定去重摘要 |
+| upstream_id | VARCHAR(160) | 是 | 上游标识 |
+| measured_at | DATETIME(3) | 否 | 测量起点或时刻 |
+| ends_at | DATETIME(3) | 是 | 区间止 |
+| source_offset_min | INT | 是 | 来源时差分钟 |
+| synced_at | DATETIME(3) | 否 | 同步时间 |
+| duration_sec | INT | 否 | 睡眠秒数 |
+| stages | JSON | 是 | 分期区间 |
+
+唯一`(source_id,record_key)`。索引`(source_id,measured_at)`。
+
+### heart_rate_records · 心率明细
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| source_id | BIGINT UNSIGNED | 否 | FK → health_data_sources.id（采集来源） |
+| record_key | VARCHAR(64) | 否 | 稳定去重摘要 |
+| upstream_id | VARCHAR(160) | 是 | 上游标识 |
+| measured_at | DATETIME(3) | 否 | 测量起点或时刻 |
+| ends_at | DATETIME(3) | 是 | 区间止 |
+| source_offset_min | INT | 是 | 来源时差分钟 |
+| synced_at | DATETIME(3) | 否 | 同步时间 |
+| bpm | INT | 否 | 每分钟心跳数 |
+
+唯一`(source_id,record_key)`。索引`(source_id,measured_at)`。
+
+### step_records · 步数明细
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| source_id | BIGINT UNSIGNED | 否 | FK → health_data_sources.id（采集来源） |
+| record_key | VARCHAR(64) | 否 | 稳定去重摘要 |
+| upstream_id | VARCHAR(160) | 是 | 上游标识 |
+| measured_at | DATETIME(3) | 否 | 测量起点或时刻 |
+| ends_at | DATETIME(3) | 是 | 区间止 |
+| source_offset_min | INT | 是 | 来源时差分钟 |
+| synced_at | DATETIME(3) | 否 | 同步时间 |
+| steps | INT | 否 | 区间步数 |
+
+唯一`(source_id,record_key)`。索引`(source_id,measured_at)`。
+
+### activity_records · 活动明细
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| source_id | BIGINT UNSIGNED | 否 | FK → health_data_sources.id（采集来源） |
+| record_key | VARCHAR(64) | 否 | 稳定去重摘要 |
+| upstream_id | VARCHAR(160) | 是 | 上游标识 |
+| measured_at | DATETIME(3) | 否 | 测量起点或时刻 |
+| ends_at | DATETIME(3) | 是 | 区间止 |
+| source_offset_min | INT | 是 | 来源时差分钟 |
+| synced_at | DATETIME(3) | 否 | 同步时间 |
+| activity_type | VARCHAR(48) | 否 | 活动类别 |
+| distance_m | DECIMAL(16,4) | 是 | 距离米 |
+| duration_sec | INT | 是 | 活动秒数 |
+
+唯一`(source_id,record_key)`。索引`(source_id,measured_at)`。
+
+### health_daily_summaries · 按日按指标汇总
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| local_day | DATE | 否 | 归属日 |
+| timezone | VARCHAR(64) | 否 | 统计时区 |
+| metric | VARCHAR(24) | 否 | 指标 |
+| unit | VARCHAR(16) | 否 | 单位 |
+| value | DECIMAL(16,4) | 是 | 日值 |
+| stats | JSON | 是 | 同口径统计分量 |
+| sample_count | INT | 否 | 有效样本 |
+| coverage | VARCHAR(20) | 否 | 完整/部分/缺失 |
+| revision | INT | 否 | 摘要版本 |
+
+唯一`(user_id,metric,local_day)`。
+
+### health_baselines · 滚动基线
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| metric | VARCHAR(24) | 否 | 指标 |
+| as_of_day | DATE | 否 | 对比日 |
+| window_days | INT | 否 | 窗口天数 |
+| cutoff_min | INT | 否 | 当日比较截止分钟 |
+| mean_value | DECIMAL(16,4) | 是 | 均值 |
+| valid_days | INT | 否 | 有效天数 |
+| change_label | VARCHAR(32) | 否 | 变化或缺失标签 |
+| computed_at | DATETIME(3) | 否 | 计算时间 |
+
+唯一`(user_id,metric,as_of_day,window_days,cutoff_min)`。窗口仅7或30天，样本不足时均值可空。
+
+## D05 课表与个人日程
+
+### semesters · 学期
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| name | VARCHAR(80) | 否 | 学期名 |
+| starts_on | DATE | 否 | 首周起点 |
+| weeks | INT | 否 | 教学周数 |
+| timezone | VARCHAR(64) | 否 | 教学时区 |
+
+唯一`(user_id,starts_on)`。周数为正。
+
+### class_time_slots · 节次
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| semester_id | BIGINT UNSIGNED | 否 | FK → semesters.id（学期） |
+| slot_no | INT | 否 | 节次 |
+| starts_at | TIME | 否 | 上课 |
+| ends_at | TIME | 否 | 下课 |
+
+唯一`(semester_id,slot_no)`。开始早于结束。
+
+### courses · 课程
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| semester_id | BIGINT UNSIGNED | 否 | FK → semesters.id（学期） |
+| name | VARCHAR(100) | 否 | 课程名 |
+| teacher | VARCHAR(64) | 是 | 教师 |
+
+索引`(semester_id,name)`。
+
+### course_schedules · 周期课程
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| course_id | BIGINT UNSIGNED | 否 | FK → courses.id（课程） |
+| weekday | INT | 否 | 周一至周日1到7 |
+| first_slot_id | BIGINT UNSIGNED | 否 | FK → class_time_slots.id（节次） |
+| last_slot_id | BIGINT UNSIGNED | 否 | FK → class_time_slots.id（节次） |
+| weeks | JSON | 否 | 实际教学周列表 |
+| location | VARCHAR(128) | 是 | 地点 |
+
+索引`(course_id,weekday)`。节次与课程同学期且起止有序。
+
+### schedule_exceptions · 课次例外
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| schedule_id | BIGINT UNSIGNED | 否 | FK → course_schedules.id（周期课程） |
+| occurrence_key | VARCHAR(64) | 否 | 原课次或补课键 |
+| kind | VARCHAR(16) | 否 | 停课/调课/补课 |
+| original_day | DATE | 是 | 原日期 |
+| starts_at | DATETIME(3) | 是 | 新开始 |
+| ends_at | DATETIME(3) | 是 | 新结束 |
+| location | VARCHAR(128) | 是 | 新地点 |
+
+唯一`(schedule_id,occurrence_key)`。调课及补课需完整新区间。
+
+### personal_events · 个人日程
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| title | VARCHAR(150) | 否 | 标题 |
+| starts_at | DATETIME(3) | 否 | 开始 |
+| ends_at | DATETIME(3) | 否 | 结束 |
+| timezone | VARCHAR(64) | 否 | 周期时区 |
+| recurrence | JSON | 是 | 重复规则 |
+| reminder_min | INT | 是 | 提前分钟 |
+| mute_care | BOOLEAN | 否 | 期间免关怀 |
+| version | INT | 否 | 确认版本 |
+
+索引`(user_id,starts_at)`。结束晚于开始，提前量非负。
+
+## D06 对话与公共文件
+
+### conversations · 主对话与主题
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| kind | VARCHAR(16) | 否 | main或topic |
+| main_owner_id | BIGINT UNSIGNED | 是 | FK → users.id（主会话占位） |
+| title | VARCHAR(128) | 是 | 主题名 |
+
+唯一`(main_owner_id)`。索引`(user_id,updated_at)`。主会话占位等于用户ID，主题必须为空。
+
+### messages · 对话消息
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| conversation_id | BIGINT UNSIGNED | 否 | FK → conversations.id（主对话与主题） |
+| seq | INT | 否 | 会话内序号 |
+| sender | VARCHAR(16) | 否 | 用户/助手/系统 |
+| kind | VARCHAR(32) | 否 | 文本/图片/图文/卡片等 |
+| body | TEXT | 是 | 消息内容 |
+| status | VARCHAR(16) | 否 | 生成中/完成/中断 |
+| request_key | VARCHAR(64) | 否 | 消息幂等键 |
+
+唯一`(conversation_id,seq)`。唯一`(conversation_id,request_key)`。
+
+### message_attachments · 消息附件
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| message_id | BIGINT UNSIGNED | 否 | FK → messages.id（对话消息） |
+| file_id | BIGINT UNSIGNED | 否 | FK → files.id（私有文件） |
+| position | INT | 否 | 排列序号 |
+
+唯一`(message_id,position)`。唯一`(message_id,file_id)`。
+
+### message_actions · 操作确认卡
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| message_id | BIGINT UNSIGNED | 否 | FK → messages.id（对话消息） |
+| kind | VARCHAR(32) | 否 | 操作类别 |
+| payload | JSON | 否 | 提案与目标版本 |
+| status | VARCHAR(16) | 否 | 待确认/执行/拒绝/失效 |
+| expires_at | DATETIME(3) | 是 | 确认截止 |
+| executed_at | DATETIME(3) | 是 | 执行时间 |
+| action_key | VARCHAR(64) | 否 | 操作键 |
+
+唯一`(action_key)`。
+
+### conversation_summaries · 上下文摘要
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| conversation_id | BIGINT UNSIGNED | 否 | FK → conversations.id（主对话与主题） |
+| from_seq | INT | 否 | 起始序号 |
+| to_seq | INT | 否 | 结束序号 |
+| summary | TEXT | 否 | 摘要正文 |
+
+唯一`(conversation_id,from_seq,to_seq)`。仅覆盖同会话已完成消息。
+
+### files · 私有文件
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| storage | VARCHAR(16) | 否 | local或cos |
+| object_key | VARCHAR(255) | 否 | 对象键 |
+| mime | VARCHAR(100) | 否 | 媒体类型 |
+| size_bytes | BIGINT UNSIGNED | 否 | 字节数 |
+| status | VARCHAR(20) | 否 | 临时/可用/待清除 |
+| expires_at | DATETIME(3) | 是 | 临时截止 |
+
+唯一`(storage,object_key)`。索引`(status,expires_at)`。
+
+### file_references · 通用文件引用
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| file_id | BIGINT UNSIGNED | 否 | FK → files.id（私有文件） |
+| owner_type | VARCHAR(32) | 否 | 业务类型 |
+| owner_id | BIGINT UNSIGNED | 否 | 业务主键 |
+| purpose | VARCHAR(32) | 否 | 用途 |
+
+唯一`(file_id,owner_type,owner_id,purpose)`。索引`(owner_type,owner_id)`。按允许的业务类型核对归属。
+
+## D07 候选记忆与长期记忆
+
+### memory_candidates · 记忆提案
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| message_id | BIGINT UNSIGNED | 是 | FK → messages.id（对话消息） |
+| feedback_id | BIGINT UNSIGNED | 是 | FK → user_feedback.id（行动评价） |
+| target_id | BIGINT UNSIGNED | 是 | FK → user_memories.id（已确认记忆） |
+| proposed_text | TEXT | 是 | 候选内容 |
+| proposed_until | DATETIME(3) | 是 | 建议有效期 |
+| status | VARCHAR(20) | 否 | 待确认/同意/拒绝/过期 |
+| decided_at | DATETIME(3) | 是 | 决定时间 |
+
+索引`(user_id,status)`。新建时无目标，拒绝后清除候选正文。
+
+### user_memories · 已确认记忆
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| category | VARCHAR(40) | 否 | 偏好类别 |
+| content | TEXT | 是 | 记忆正文 |
+| confirmed_at | DATETIME(3) | 否 | 确认时间 |
+| valid_until | DATETIME(3) | 是 | 有效期止 |
+| status | VARCHAR(20) | 否 | 生效/复核/过期/删除 |
+| version | INT | 否 | 版本 |
+
+索引`(user_id,status,valid_until)`。无截止代表长期，删除时清空正文。
+
+### memory_change_logs · 记忆变更
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| memory_id | BIGINT UNSIGNED | 否 | FK → user_memories.id（已确认记忆） |
+| candidate_id | BIGINT UNSIGNED | 是 | FK → memory_candidates.id（记忆提案） |
+| version | INT | 否 | 变更后版本 |
+| operation | VARCHAR(24) | 否 | 新增/更新/失效/删除 |
+
+唯一`(memory_id,version)`。不复制记忆正文。
+
+## D08 兴趣探索与行动
+
+### activity_categories · 活动类型
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| code | VARCHAR(40) | 否 | 类别码 |
+| name | VARCHAR(80) | 否 | 类别名 |
+
+唯一`(code)`。
+
+### activity_templates · 活动模板
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| category_id | BIGINT UNSIGNED | 否 | FK → activity_categories.id（活动类型） |
+| title | VARCHAR(128) | 否 | 名称 |
+| instructions | TEXT | 否 | 内容 |
+| duration_min | INT | 否 | 预计分钟 |
+| constraints | JSON | 否 | 场景、强度和物品 |
+| enabled | BOOLEAN | 否 | 是否启用 |
+
+索引`(category_id,enabled)`。
+
+### activity_recommendations · 个性化推荐
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| template_id | BIGINT UNSIGNED | 是 | FK → activity_templates.id（活动模板） |
+| message_id | BIGINT UNSIGNED | 是 | FK → messages.id（对话消息） |
+| category_id | BIGINT UNSIGNED | 否 | FK → activity_categories.id（活动类型） |
+| title | VARCHAR(128) | 否 | 活动名 |
+| instructions | TEXT | 否 | 生成内容 |
+| rationale | TEXT | 否 | 推荐依据 |
+| duration_min | INT | 否 | 预计分钟 |
+| status | VARCHAR(20) | 否 | 已推荐/接受/跳过/过期 |
+| expires_at | DATETIME(3) | 是 | 截止 |
+
+索引`(user_id,status,created_at)`。
+
+### user_activities · 行动实例
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| recommendation_id | BIGINT UNSIGNED | 否 | FK → activity_recommendations.id（个性化推荐） |
+| planned_min | INT | 否 | 用户选定分钟 |
+| status | VARCHAR(20) | 否 | 接受/进行/完成/中止 |
+| started_at | DATETIME(3) | 是 | 开始 |
+| ended_at | DATETIME(3) | 是 | 结束 |
+| elapsed_sec | INT | 是 | 实际用时 |
+
+唯一`(recommendation_id)`。未计时不能用预计值代替。
+
+### activity_status_logs · 行动变更
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| activity_id | BIGINT UNSIGNED | 否 | FK → user_activities.id（行动实例） |
+| seq | INT | 否 | 变更序号 |
+| from_status | VARCHAR(20) | 是 | 前状态 |
+| to_status | VARCHAR(20) | 否 | 后状态 |
+
+唯一`(activity_id,seq)`。
+
+### activity_checkins · 完成确认
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| activity_id | BIGINT UNSIGNED | 否 | FK → user_activities.id（行动实例） |
+| confirmed_at | DATETIME(3) | 否 | 本人确认 |
+| note | TEXT | 是 | 文字记录 |
+
+唯一`(activity_id)`。图片通过通用文件引用关联。
+
+### activity_health_links · 行动数据关联
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| activity_id | BIGINT UNSIGNED | 否 | FK → user_activities.id（行动实例） |
+| source_id | BIGINT UNSIGNED | 否 | FK → health_data_sources.id（采集来源） |
+| metric | VARCHAR(24) | 否 | 辅助指标 |
+| range_start | DATETIME(3) | 否 | 起点 |
+| range_end | DATETIME(3) | 否 | 终点 |
+
+唯一`(activity_id,source_id,metric,range_start)`。仅辅助展示，不判定完成。
+
+### achievements · 成就定义
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| code | VARCHAR(48) | 否 | 徽章码 |
+| name | VARCHAR(80) | 否 | 名称 |
+| criteria | JSON | 否 | 计数口径与阈值 |
+
+唯一`(code)`。
+
+### user_achievements · 已获徽章
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| achievement_id | BIGINT UNSIGNED | 否 | FK → achievements.id（成就定义） |
+| awarded_at | DATETIME(3) | 否 | 获得时间 |
+
+唯一`(user_id,achievement_id)`。
+
+## D09 行动反馈
+
+### user_feedback · 行动评价
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| recommendation_id | BIGINT UNSIGNED | 否 | FK → activity_recommendations.id（个性化推荐） |
+| rating | INT | 是 | 快捷评价 |
+| reason_text | TEXT | 是 | 反馈文字 |
+| outcome | VARCHAR(16) | 否 | 完成/中止/跳过 |
+
+唯一`(recommendation_id)`。可仅选标签，不要求评价。
+
+### feedback_tags · 原因标签
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| code | VARCHAR(40) | 否 | 标签码 |
+| name | VARCHAR(80) | 否 | 原因名 |
+
+唯一`(code)`。
+
+### feedback_tag_relations · 反馈标签关联
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| feedback_id | BIGINT UNSIGNED | 否 | FK → user_feedback.id（行动评价） |
+| tag_id | BIGINT UNSIGNED | 否 | FK → feedback_tags.id（原因标签） |
+
+唯一`(feedback_id,tag_id)`。
+
+### feedback_analysis · 反馈分析
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| feedback_id | BIGINT UNSIGNED | 否 | FK → user_feedback.id（行动评价） |
+| classification | VARCHAR(32) | 否 | 状态/偏好/环境/时间/质量 |
+| followup_message_id | BIGINT UNSIGNED | 是 | FK → messages.id（对话消息） |
+
+唯一`(feedback_id)`。长期偏好转候选，不直接生效。
+
+## D10 主动关怀与通知
+
+### care_rules · 关怀规则
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| code | VARCHAR(48) | 否 | 类型标识 |
+| trigger_kind | VARCHAR(32) | 否 | 触发来源 |
+| enabled | BOOLEAN | 否 | 是否可用 |
+| conditions | JSON | 否 | 触发条件 |
+
+唯一`(code)`。
+
+### care_tasks · 关怀任务
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| rule_id | BIGINT UNSIGNED | 否 | FK → care_rules.id（关怀规则） |
+| event_key | VARCHAR(64) | 否 | 触发事件摘要 |
+| due_at | DATETIME(3) | 否 | 计划时间 |
+| expires_at | DATETIME(3) | 否 | 场景截止 |
+| status | VARCHAR(20) | 否 | 排队/判断/取消/发送/失败 |
+
+唯一`(user_id,rule_id,event_key)`。索引`(status,due_at)`。
+
+### care_decision_logs · 决策记录
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| task_id | BIGINT UNSIGNED | 否 | FK → care_tasks.id（关怀任务） |
+| seq | INT | 否 | 决策序号 |
+| stage | VARCHAR(24) | 否 | 规则/AI/投递复核 |
+| decision | VARCHAR(16) | 否 | 通过/跳过/失败 |
+| reason_code | VARCHAR(48) | 否 | 原因类别 |
+
+唯一`(task_id,seq)`。不记录完整上下文。
+
+### notifications · 站内通知
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| user_id | BIGINT UNSIGNED | 否 | FK → users.id（登录身份） |
+| care_task_id | BIGINT UNSIGNED | 是 | FK → care_tasks.id（关怀任务） |
+| message_id | BIGINT UNSIGNED | 是 | FK → messages.id（对话消息） |
+| event_key | VARCHAR(64) | 否 | 业务事件摘要 |
+| kind | VARCHAR(32) | 否 | 关怀/日程/系统 |
+| title | VARCHAR(128) | 否 | 标题 |
+| body | TEXT | 否 | 内容 |
+| read_at | DATETIME(3) | 是 | 已读时间 |
+
+唯一`(user_id,event_key)`。唯一`(care_task_id)`。索引`(user_id,read_at,created_at)`。
+
+### notification_deliveries · 投递尝试
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| notification_id | BIGINT UNSIGNED | 否 | FK → notifications.id（站内通知） |
+| push_device_id | BIGINT UNSIGNED | 否 | FK → push_devices.id（推送通道） |
+| attempt | INT | 否 | 尝试序号 |
+| status | VARCHAR(20) | 否 | 待发/已提交/失败/取消 |
+| error_code | VARCHAR(48) | 是 | 错误分类 |
+| sent_at | DATETIME(3) | 是 | 提交时间 |
+
+唯一`(notification_id,push_device_id,attempt)`。
+
+### push_devices · 推送通道
+
+| 字段 | MySQL 类型 | 可空 | 用途或外键 |
+| --- | --- | --- | --- |
+| device_id | BIGINT UNSIGNED | 否 | FK → user_devices.id（登录设备） |
+| session_id | BIGINT UNSIGNED | 否 | FK → user_sessions.id（登录会话） |
+| channel | VARCHAR(32) | 否 | 通道 |
+| token_cipher | BLOB | 否 | 推送令牌密文 |
+| revoked_at | DATETIME(3) | 是 | 停用时间 |
+
+唯一`(session_id,channel)`。索引`(device_id,revoked_at)`。
