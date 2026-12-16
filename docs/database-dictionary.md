@@ -1,6 +1,22 @@
 # MySQL 数据字典 · 设计稿
 
-按 D01–D10 列出 66 张候选表。与[总体设计](database-design.md)及[关系图](database-er.md)配套阅读。列名、类型、索引和限制均为工程建议，尚无迁移。D04 为应用侧候选字段，不代表华为已开放对应数据。
+按 D01–D10 列出 66 张候选表。与[总体设计](database-design.md)及[关系图](database-er.md)配套阅读。以下保留业务建模建议，已实施部分的精确物理结构以[Prisma模型](../backend/prisma/schema.prisma)及增量迁移为准。D04 为应用侧候选字段，不代表华为已开放对应数据。
+
+## 当前实施映射
+
+API01及API02共十五张物理表，未落地的候选表不提前创建。users等实体沿用UUID主键，roles用整数，user_roles为联合主键。user_profiles与user_settings以user_id为主键。预设目录使用稳定字符串代码。
+
+| 候选字段或约束 | 当前实施 |
+| --- | --- |
+| user_profiles.avatar_id | avatar_file_id，引用共享files元数据，核对本人及ready/有效期/用途 |
+| 作息TIME字段 | 使用VARCHAR(5)保存HH:mm并在接口校验 |
+| user_settings配置 | 增加care_configured区分默认值与主动设置，未配置不计完整度 |
+| 幂等status/result_ref | 当前短事务结束后才有可见记录，result JSON保存API02结果，键按用户、操作和UUID唯一 |
+| 来源和ID类型 | 本人关联使用VARCHAR(36)，预设兴趣目标使用VARCHAR(64) |
+| 私人兴趣和目标 | normalized_name采用二进制排序规则，与服务端NFKC归一后去重一致 |
+| 预设引用与自定义二选一 | CHECK约束，预设ID外键禁止级联更新以兼容MySQL限制 |
+
+候选ER图仍表达业务域关系。API02实现不增加模型调用、上传入口或通知发送。幂等结果24小时后不可重放，过期记录的自动清理尚待任务模块接入。
 
 ## 每表共有字段
 

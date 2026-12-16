@@ -45,10 +45,10 @@ Content-Type: application/json
 | `PATCH /api/v1/users/me/onboarding` | 幂等 · `Guide` | 200 `Guide` | 更新引导进度，允许跳过和补填 |
 | `GET /api/v1/interests` | 无 | 200 `List<Tag>` | 获取预设兴趣和分类 |
 | `GET /api/v1/users/me/interests` | 无 | 200 `List<Tag>` | 查看预设与个人兴趣 |
-| `PUT /api/v1/users/me/interests` | 幂等 · `Choice` | 200 `List<Tag>` | 替换本人兴趣，合并同名项 |
+| `PUT /api/v1/users/me/interests` | 幂等 · `InterestChoice` | 200 `List<Tag>` | 替换本人兴趣，合并同名项 |
 | `GET /api/v1/goals` | 无 | 200 `List<Tag>` | 列出预设成长目标 |
 | `GET /api/v1/users/me/goals` | 无 | 200 `List<Tag>` | 查看个人成长目标 |
-| `PUT /api/v1/users/me/goals` | 幂等 · `Choice` | 200 `List<Tag>` | 替换个人目标，不建立阶段计划 |
+| `PUT /api/v1/users/me/goals` | 幂等 · `GoalChoice` | 200 `List<Tag>` | 替换个人目标，不建立阶段计划 |
 | `GET /api/v1/users/me/settings` | 无 | 200 `Settings` | 查看用户偏好与关怀配置 |
 | `PATCH /api/v1/users/me/settings` | 幂等 · `timezone?:string, preview?:full/summary/private, push_enabled?:boolean, feedback_use?:boolean` | 200 `Settings` | 更新一般设置，关怀规则通过API10修改 |
 

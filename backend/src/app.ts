@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { z,ZodError } from 'zod';
 import { AuthService } from './auth/service';
 import { ApiError } from './auth/store';
+import {ProfileService} from './profiles/service';
+import {ProfileController} from './profiles/controller';
 const username=z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{3,31}$/).refine(s=>!['admin','administrator','system','anban','root'].includes(s.toLowerCase()));
 const password=z.string().min(8).max(128);
 const login=z.object({username,password,device_id:z.string().min(1).max(128),device_name:z.string().min(1).max(80)}).strict();
@@ -37,8 +39,8 @@ export function configure(app:INestApplication){
  app.useGlobalInterceptors({intercept:(context,next)=>next.handle().pipe(map(data=>({code:0,message:'success',data,request_id:context.switchToHttp().getRequest().requestId})))});
  app.enableShutdownHooks();
 }
-export function createModule(service:AuthService){
- @Module({controllers:[AuthController],providers:[{provide:AuthService,useValue:service}]})
+export function createModule(service:AuthService,profiles?:ProfileService){
+ @Module({controllers:[AuthController,...(profiles?[ProfileController]:[])],providers:[{provide:AuthService,useValue:service},...(profiles?[{provide:ProfileService,useValue:profiles}]:[])]})
  class AppModule{}
  return AppModule;
 }

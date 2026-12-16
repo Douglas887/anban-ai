@@ -52,7 +52,8 @@ describe.sequential('real MySQL and Redis authentication',()=>{
   const refresh=await Promise.all([1,2].map(()=>call('/auth/refresh','POST',{refresh_token:active.refresh_token})));
   expect(refresh.map(x=>x.status).sort()).toEqual([200,401]);
   expect(refresh.find(x=>x.status===401)!.body.code).toBe(10004);
-  expect(await db.user_sessions.count({where:{revoked_at:null}})).toBe(1);
+  const account=await db.users.findUniqueOrThrow({where:{username:'student_01'}});
+  expect(await db.user_sessions.count({where:{user_id:account.id,revoked_at:null}})).toBe(1);
  });
  it('rolls back session and password mutations when a locked transaction fails',async()=>{
   const u=await store.find('student_01');const before=u!.version;

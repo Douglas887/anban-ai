@@ -2,7 +2,7 @@ import { PrismaClient,Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { Store,User,ApiError } from '../auth/store';
 const include={devices:true,sessions:true} as const;
-function decode(row:any):User{return {id:row.id,publicId:row.public_id,username:row.username,passwordHash:row.password_hash,status:row.status,version:row.auth_version,devices:row.devices.map((d:any)=>({id:d.id,key:d.installation_key,label:d.label,seen:d.last_seen_at})),sessions:row.sessions.map((s:any)=>({id:s.id,deviceId:s.device_id,version:s.auth_version,refreshHash:s.refresh_hash,expires:s.expires_at,absolute:s.absolute_expires_at,revoked:!!s.revoked_at}))};}
+function decode(row:any):User{return {id:row.id,publicId:row.public_id,username:row.username,passwordHash:row.password_hash,status:row.status,version:row.auth_version,onboardingStatus:row.onboarding_status,onboardingStep:row.onboarding_step??undefined,devices:row.devices.map((d:any)=>({id:d.id,key:d.installation_key,label:d.label,seen:d.last_seen_at})),sessions:row.sessions.map((s:any)=>({id:s.id,deviceId:s.device_id,version:s.auth_version,refreshHash:s.refresh_hash,expires:s.expires_at,absolute:s.absolute_expires_at,revoked:!!s.revoked_at}))};}
 export class MysqlStore implements Store {
  constructor(private db:PrismaClient){}
  async create(u:User){try{await this.db.$transaction(async tx=>{

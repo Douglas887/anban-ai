@@ -13,12 +13,19 @@ model users {
  status String @default("active") @db.VarChar(16)
  auth_version Int @default(0)
  onboarding_status String @default("pending") @db.VarChar(16)
+ onboarding_step String? @db.VarChar(40)
  created_at DateTime @default(now()) @db.DateTime(3)
  updated_at DateTime @updatedAt @db.DateTime(3)
  devices user_devices[]
  sessions user_sessions[]
  roles user_roles[]
  logs login_logs[]
+ profile user_profiles?
+ settings user_settings?
+ interests user_interests[]
+ goals user_goals[]
+ files files[]
+ idempotency idempotency_records[]
 }
 model roles {
  id Int @id @default(autoincrement())
@@ -63,4 +70,107 @@ model login_logs {
  created_at DateTime @default(now()) @db.DateTime(3)
  user users @relation(fields:[user_id],references:[id])
  @@index([user_id,created_at])
+}
+model user_profiles {
+ user_id String @id @db.VarChar(36)
+ nickname String? @db.VarChar(64)
+ avatar_file_id String? @db.VarChar(36)
+ grade String? @db.VarChar(32)
+ bio String? @db.Text
+ wake_time String? @db.VarChar(5)
+ sleep_time String? @db.VarChar(5)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ avatar files? @relation(fields:[avatar_file_id],references:[id],onDelete:Restrict)
+ @@index([avatar_file_id])
+}
+model interest_categories {
+ id String @id @db.VarChar(64)
+ name String @db.VarChar(64)
+ interests interests[]
+}
+model interests {
+ id String @id @db.VarChar(64)
+ category_id String @db.VarChar(64)
+ name String @db.VarChar(80)
+ category interest_categories @relation(fields:[category_id],references:[id])
+ selected user_interests[]
+ @@unique([category_id,name])
+}
+model user_interests {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ interest_id String? @db.VarChar(64)
+ custom_name String? @db.VarChar(80)
+ normalized_name String @db.VarChar(80)
+ user users @relation(fields:[user_id],references:[id])
+ interest interests? @relation(fields:[interest_id],references:[id],onDelete:Restrict,onUpdate:Restrict)
+ @@unique([user_id,normalized_name])
+ @@index([interest_id])
+}
+model goals {
+ id String @id @db.VarChar(64)
+ name String @unique @db.VarChar(160)
+ selected user_goals[]
+}
+model user_goals {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ goal_id String? @db.VarChar(64)
+ custom_text String? @db.VarChar(160)
+ normalized_name String @db.VarChar(160)
+ user users @relation(fields:[user_id],references:[id])
+ goal goals? @relation(fields:[goal_id],references:[id],onDelete:Restrict,onUpdate:Restrict)
+ @@unique([user_id,normalized_name])
+ @@index([goal_id])
+}
+model user_settings {
+ user_id String @id @db.VarChar(36)
+ timezone String @default("Asia/Shanghai") @db.VarChar(64)
+ preview String @default("summary") @db.VarChar(16)
+ push_enabled Boolean @default(false)
+ feedback_use Boolean @default(false)
+ care_enabled Boolean @default(false)
+ care_types Json @default("[]")
+ care_configured Boolean @default(false)
+ daily_limit Int @default(3)
+ min_gap_min Int @default(120)
+ quiet_start String? @default("23:00") @db.VarChar(5)
+ quiet_end String? @default("07:00") @db.VarChar(5)
+ paused_until DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+}
+model files {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ storage String @db.VarChar(16)
+ object_key String @db.VarChar(255)
+ mime String @db.VarChar(100)
+ size_bytes BigInt
+ status String @default("temporary") @db.VarChar(20)
+ purpose String @db.VarChar(24)
+ keep_original Boolean @default(false)
+ expires_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ profiles user_profiles[]
+ @@unique([storage,object_key])
+ @@index([user_id,status])
+}
+model idempotency_records {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ operation String @db.VarChar(96)
+ idem_key String @db.VarChar(36)
+ request_digest String @db.VarChar(64)
+ result Json
+ expires_at DateTime @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@unique([user_id,operation,idem_key])
+ @@index([expires_at])
 }

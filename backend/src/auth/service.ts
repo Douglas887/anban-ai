@@ -37,13 +37,18 @@ export class AuthService {
   const accessExpires=new Date(Math.min(+now+30*60000,+expires));
   const refresh=u.id+'.'+randomBytes(32).toString('base64url');s.refreshHash=hash(refresh);s.expires=expires;
   const token=await new SignJWT({sid:s.id,v:s.version}).setProtectedHeader({alg:'HS256'}).setSubject(u.id).setIssuer('anban').setAudience('anban-app').setIssuedAt(Math.floor(+now/1000)).setExpirationTime(Math.floor(+accessExpires/1000)).sign(this.key);
-  return {user:this.public(u),access_token:token,refresh_token:refresh,access_expires_at:accessExpires.toISOString(),refresh_expires_at:expires.toISOString(),absolute_expires_at:s.absolute.toISOString(),onboarding:{status:'pending'}};
+  return {user:this.public(u),access_token:token,refresh_token:refresh,access_expires_at:accessExpires.toISOString(),refresh_expires_at:expires.toISOString(),absolute_expires_at:s.absolute.toISOString(),onboarding:{status:u.onboardingStatus??'pending',...(u.onboardingStep?{step:u.onboardingStep}:{})}};
  }
  private valid(u:User,s:Session|undefined){return u.status==='active'&&s&&!s.revoked&&s.version===u.version&&+s.expires>+this.clock()&&+s.absolute>+this.clock();}
  private async claims(token:string){
   try{return (await jwtVerify(token,this.key,{issuer:'anban',audience:'anban-app',algorithms:['HS256'],currentDate:this.clock()})).payload;}catch{return this.fail(10001);}
  }
  async identity(token:string){const c=await this.claims(token),u=await this.store.findId(c.sub!);if(!u||!this.valid(u,u.sessions.find(s=>s.id===c.sid)))return this.fail(10002);return this.public(u);}
+ async authorize(token:string){
+  const c=await this.claims(token),u=await this.store.findId(c.sub!);
+  if(!u||!this.valid(u,u.sessions.find(s=>s.id===c.sid)))return this.fail(10002);
+  return {id:u.id,sessionId:String(c.sid),version:u.version};
+ }
  async refresh(token:string){
   const id=token.split('.')[0];if(!id||!await this.store.findId(id))return this.fail();
   return this.store.locked(id,async u=>{const s=u.sessions.find(s=>s.refreshHash===hash(token));if(!this.valid(u,s))return this.fail();return this.issue(u,s!);});

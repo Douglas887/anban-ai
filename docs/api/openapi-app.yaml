@@ -387,6 +387,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ServiceError'}
               example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+      description: API02已实施。华为和课表模块未接入时对应配置标志为false。完整度不限制使用。
   /api/v1/users/me/profile:
     get:
       tags:
@@ -471,6 +472,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ServiceError'}
               example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+      description: 省略字段保留当前值，null清空；头像须为本人ready且未过期的avatar文件。最大长度与运行说明一致。
   /api/v1/users/me/onboarding:
     patch:
       tags:
@@ -600,7 +602,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/Choice'}
+            schema: {$ref: '#/components/schemas/InterestChoice'}
             example: {preset_ids: [], custom: []}
       parameters:
         - name: Idempotency-Key
@@ -715,7 +717,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/Choice'}
+            schema: {$ref: '#/components/schemas/GoalChoice'}
             example: {preset_ids: [], custom: []}
       parameters:
         - name: Idempotency-Key
@@ -806,7 +808,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                timezone: {type: string}
+                timezone: {type: string, maxLength: 64, description: Node Intl支持的时区标识，无效时返回422/11001}
                 preview: {type: string, enum: [full, summary, private]}
                 push_enabled: {type: boolean}
                 feedback_use: {type: boolean}
@@ -6555,7 +6557,7 @@ components:
       additionalProperties: false
       properties:
         status: {type: string, enum: [pending, skipped, completed]}
-        step: {type: string, description: 当前引导步骤，完成或全程跳过可省略}
+        step: {type: string, description: 当前引导步骤，完成或全程跳过可省略, minLength: 1, maxLength: 40}
       required:
         - status
     ServiceError:
@@ -6633,10 +6635,10 @@ components:
       type: object
       additionalProperties: false
       properties:
-        nickname: {type: string}
-        avatar_file_id: {type: string, minLength: 1}
-        grade: {type: string}
-        bio: {type: string}
+        nickname: {type: string, maxLength: 64, minLength: 1}
+        avatar_file_id: {type: string, minLength: 1, maxLength: 36}
+        grade: {type: string, maxLength: 32, minLength: 1}
+        bio: {type: string, maxLength: 2000}
         wake_time: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
         sleep_time: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
     Tag:
@@ -6689,7 +6691,7 @@ components:
         percent: {type: integer, minimum: 0, maximum: 100}
         missing:
           type: array
-          items: {type: string}
+          items: {type: string, enum: [profile, interests, goals, routine, care]}
       required:
         - percent
         - missing
@@ -6697,10 +6699,10 @@ components:
       type: object
       additionalProperties: false
       properties:
-        nickname: {type: [string, 'null']}
-        avatar_file_id: {type: [string, 'null'], minLength: 1}
-        grade: {type: [string, 'null']}
-        bio: {type: [string, 'null']}
+        nickname: {type: [string, 'null'], maxLength: 64, minLength: 1}
+        avatar_file_id: {type: [string, 'null'], minLength: 1, maxLength: 36}
+        grade: {type: [string, 'null'], maxLength: 32, minLength: 1}
+        bio: {type: [string, 'null'], maxLength: 2000}
         wake_time: {type: [string, 'null'], pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
         sleep_time: {type: [string, 'null'], pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
       minProperties: 1
@@ -8022,3 +8024,33 @@ components:
         times:
           type: array
           items: {$ref: '#/components/schemas/DraftTime'}
+    InterestChoice:
+      type: object
+      additionalProperties: false
+      properties:
+        preset_ids:
+          type: array
+          items: {type: string, minLength: 1, maxLength: 64}
+          maxItems: 50
+        custom:
+          type: array
+          items: {type: string, minLength: 1, maxLength: 80}
+          maxItems: 50
+      required:
+        - preset_ids
+        - custom
+    GoalChoice:
+      type: object
+      additionalProperties: false
+      properties:
+        preset_ids:
+          type: array
+          items: {type: string, minLength: 1, maxLength: 64}
+          maxItems: 50
+        custom:
+          type: array
+          items: {type: string, minLength: 1, maxLength: 160}
+          maxItems: 50
+      required:
+        - preset_ids
+        - custom

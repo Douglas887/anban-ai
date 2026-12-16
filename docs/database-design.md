@@ -1,6 +1,6 @@
 # 安伴数据库总体设计 · 团队评审稿
 
-本轮按 [API00–API12 契约](api/README.md)修订，在首轮 59 张表的基础上增加 7 张，共 66 张候选表。本文与[字段字典](database-dictionary.md)、[整体及分域 ER 图](database-er.md)共同用于评审。认证六表的 Prisma 模型与迁移已在随机临时 MySQL 库中验证，未应用到项目实际数据库，其余表仍为候选设计。认证实体主键采用 UUID，角色用整数主键，user_roles 用联合主键。实施进度与验证范围见[运行说明](../backend/README.md)。真实穿戴数据仍待[华为授权与实测](data-access.md)。
+本轮按 [API00–API12 契约](api/README.md)修订，在首轮 59 张表的基础上增加 7 张，共 66 张候选表。本文与[字段字典](database-dictionary.md)、[整体及分域 ER 图](database-er.md)共同用于评审。当前十五张物理表覆盖认证、资料偏好、幂等及共享文件元数据，两次迁移已在随机临时 MySQL 库中验证，未应用到项目实际数据库，其余表仍为候选设计。实施中的主键与字段映射见[数据字典](database-dictionary.md)，精确结构见[Prisma模型](../backend/prisma/schema.prisma)。实施进度与验证范围见[运行说明](../backend/README.md)。真实穿戴数据仍待[华为授权与实测](data-access.md)。
 
 ## 数据归属
 

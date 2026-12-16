@@ -7,11 +7,13 @@ import { config,Infrastructure } from './infra';
 import { MysqlStore } from './database/store';
 import { AuthService } from './auth/service';
 import { createModule,configure } from './app';
+import {ProfileService} from './profiles/service';
 async function main(){
  const c=config(process.env),infra=new Infrastructure(c.REDIS_URL);
  try{
   await infra.ready();
-  @Module({imports:[createModule(new AuthService(new MysqlStore(infra.db),c.JWT_SECRET)),ScheduleModule.forRoot()]})
+  const auth=new AuthService(new MysqlStore(infra.db),c.JWT_SECRET);
+  @Module({imports:[createModule(auth,new ProfileService(infra.db,auth,infra.redis)),ScheduleModule.forRoot()]})
   class Root{}
   const app=await NestFactory.create(Root);
   configure(app);

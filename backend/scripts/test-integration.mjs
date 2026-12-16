@@ -34,6 +34,7 @@ try{
  }finally{await db.$disconnect();redis.disconnect();}
  console.log('Isolated MySQL and Redis ready; applying migration twice to verify repeatability');
  for(let i=0;i<2;i++)await cli('node_modules/prisma/build/index.js',['migrate','deploy'],env);
+ await cli('node_modules/prisma/build/index.js',['migrate','diff','--from-schema-datasource','prisma/schema.prisma','--to-schema-datamodel','prisma/schema.prisma','--exit-code'],env);
  await cli('node_modules/vitest/vitest.mjs',['run','--config','vitest.integration.config.mts'],env);
 }catch(error){console.error('Isolated integration verification failed:',error instanceof Error?error.message:'unknown error');process.exitCode=1;}
 finally{
