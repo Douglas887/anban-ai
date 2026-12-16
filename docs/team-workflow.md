@@ -1,6 +1,6 @@
 # 团队分工与首次联调
 
-团队在私有仓库 `Douglas887/anban-ai` 协作，默认分支为 `main`，使用 SSH。已向 `wuchuyang784-cmyk` 和 `whitetipclover331` 发送写权限邀请。两位队友分别负责 AI 和 Android，具体对应关系待团队确认。
+团队在公开仓库 `Douglas887/anban-ai` 协作，默认分支为 `main`，使用 SSH。2026年12月16日经负责人确认设为公开，并从 main 根目录发布隐私政策。已向 `wuchuyang784-cmyk` 和 `whitetipclover331` 发送写权限邀请。两位队友分别负责 AI 和 Android，具体对应关系待团队确认。
 
 | 负责人 | 负责范围 | 首次交接材料 |
 | --- | --- | --- |
