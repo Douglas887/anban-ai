@@ -1,0 +1,66 @@
+generator client {
+ provider = "prisma-client-js"
+}
+datasource db {
+ provider = "mysql"
+ url = env("DATABASE_URL")
+}
+model users {
+ id String @id @db.VarChar(36)
+ public_id String @unique @db.VarChar(36)
+ username String @unique @db.VarChar(32)
+ password_hash String @db.VarChar(255)
+ status String @default("active") @db.VarChar(16)
+ auth_version Int @default(0)
+ onboarding_status String @default("pending") @db.VarChar(16)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ devices user_devices[]
+ sessions user_sessions[]
+ roles user_roles[]
+ logs login_logs[]
+}
+model roles {
+ id Int @id @default(autoincrement())
+ code String @unique @db.VarChar(24)
+ users user_roles[]
+}
+model user_roles {
+ user_id String @db.VarChar(36)
+ role_id Int
+ user users @relation(fields:[user_id],references:[id])
+ role roles @relation(fields:[role_id],references:[id])
+ @@id([user_id,role_id])
+ @@index([role_id])
+}
+model user_devices {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ installation_key String @db.VarChar(64)
+ label String @db.VarChar(80)
+ last_seen_at DateTime @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ sessions user_sessions[]
+ @@unique([user_id,installation_key])
+}
+model user_sessions {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ device_id String @db.VarChar(36)
+ auth_version Int
+ refresh_hash String @unique @db.VarChar(64)
+ expires_at DateTime @db.DateTime(3)
+ absolute_expires_at DateTime @db.DateTime(3)
+ revoked_at DateTime? @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ device user_devices @relation(fields:[device_id],references:[id])
+ @@index([user_id,revoked_at])
+}
+model login_logs {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ result String @db.VarChar(24)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@index([user_id,created_at])
+}

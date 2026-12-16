@@ -1,0 +1,23 @@
+import 'reflect-metadata';
+import { beforeAll,afterAll,it,expect } from 'vitest';
+import request from 'supertest';
+import { NestFactory } from '@nestjs/core';
+import { AuthService } from '../src/auth/service';
+import { createModule,configure } from '../src/app';
+import { MemoryStore } from './store';
+let app:any;
+beforeAll(async()=>{app=await NestFactory.create(createModule(new AuthService(new MemoryStore(),'k'.repeat(48))),{logger:false});configure(app);await app.init();});
+afterAll(async()=>app?.close());
+it('returns contract envelope and rejects extra account privileges',async()=>{
+ const api=request(app.getHttpServer());
+ const invalid=await api.post('/api/v1/auth/register').send({username:'Student_01',password:'demo-password',device_id:'a',device_name:'Android',agreement_accepted:true,role:'admin'});
+ expect(invalid.status).toBe(400);expect(invalid.body.code).toBe(90001);
+ const reg=await api.post('/api/v1/auth/register').send({username:'Student_01',password:'demo-password',device_id:'a',device_name:'Android',agreement_accepted:true});
+ expect(reg.status).toBe(200);expect(reg.body.code).toBe(0);expect(reg.body.request_id).toBeTruthy();
+ const token=reg.body.data.access_token;
+ expect((await api.get('/api/v1/auth/me').auth(token,{type:'bearer'})).body.data.username).toBe('student_01');
+ expect((await api.get('/api/v1/auth/me')).status).toBe(401);
+ expect((await api.post('/api/v1/auth/register').send({})).body.message).not.toContain('password');
+ const unknown=await api.get('/api/v1/not-implemented');
+ expect(unknown.status).toBe(404);expect(unknown.body.code).toBe(90006);
+});
