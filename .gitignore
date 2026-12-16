@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.jks
+*.keystore
+.local/
+private-data/
+*.log
+.DS_Store
+Thumbs.db
