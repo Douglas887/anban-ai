@@ -30,7 +30,7 @@
 
 从 [API00–API12 导航](docs/api/README.md)进入。Android 负责人可先读 [App 接口](docs/api/app-api.md)，AI 负责人可对照 [AI 服务](docs/api/ai-service-api.md)与[受控工具](docs/api/ai-tools.md)。
 
-数据库评审稿覆盖 D01–D10 的 66 张候选表。认证模型与迁移已生成，其余接口仍为设计契约。尚未应用迁移或部署服务。
+数据库评审稿覆盖 D01–D10 的 66 张候选表。认证迁移、MySQL事务、Redis限流和BullMQ执行已在独立临时容器中验证，其余接口仍为设计契约。尚未部署项目实际服务。
 
 ## 团队分工
 
