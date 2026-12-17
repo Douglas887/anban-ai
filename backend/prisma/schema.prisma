@@ -27,6 +27,10 @@ model users {
  files files[]
  idempotency idempotency_records[]
  external_authorizations external_authorizations[]
+ health_summaries health_daily_summaries[]
+ health_baselines health_baselines[]
+ health_corrections health_record_corrections[]
+ manual_health_records manual_health_records[]
 }
 model roles {
  id Int @id @default(autoincrement())
@@ -169,11 +173,14 @@ model idempotency_records {
  idem_key String @db.VarChar(36)
  request_digest String @db.VarChar(64)
  result Json
+ resource_kind String? @db.VarChar(24)
+ resource_id String? @db.VarChar(36)
  expires_at DateTime @db.DateTime(3)
  created_at DateTime @default(now()) @db.DateTime(3)
  user users @relation(fields:[user_id],references:[id])
  @@unique([user_id,operation,idem_key])
  @@index([expires_at])
+ @@index([user_id,resource_kind,resource_id])
 }
 model external_authorizations {
  id String @id @db.VarChar(36)
@@ -196,6 +203,7 @@ model external_authorizations {
  credentials authorization_credentials?
  batches health_sync_batches[]
  cleanups authorization_cleanup_tasks[]
+ health_sources health_data_sources[]
  @@unique([user_id,provider])
 }
 model authorization_credentials {
@@ -264,4 +272,167 @@ model health_sync_logs {
  finished_at DateTime? @db.DateTime(3)
  task health_sync_tasks @relation(fields:[task_id],references:[id])
  @@unique([task_id,attempt])
+}
+
+model health_data_sources {
+ id String @id @db.VarChar(36)
+ authorization_id String @db.VarChar(36)
+ source_key String @db.VarChar(64)
+ device_label String? @db.VarChar(96)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ authorization external_authorizations @relation(fields:[authorization_id],references:[id])
+ sleep sleep_records[]
+ heart_rate heart_rate_records[]
+ steps step_records[]
+ activities activity_records[]
+ corrections health_record_corrections[]
+ @@unique([authorization_id,source_key])
+}
+model sleep_records {
+ id String @id @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ record_key String @db.VarChar(64)
+ upstream_id String? @db.VarChar(160)
+ measured_at DateTime @db.DateTime(3)
+ ends_at DateTime? @db.DateTime(3)
+ source_offset_min Int?
+ synced_at DateTime @default(now()) @db.DateTime(3)
+ generation Int
+ version Int @default(1)
+ current_correction_id String? @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@unique([source_id,record_key])
+ @@index([source_id,measured_at])
+ duration_sec Int
+ stages Json?
+ @@index([ends_at,source_id])
+}
+model heart_rate_records {
+ id String @id @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ record_key String @db.VarChar(64)
+ upstream_id String? @db.VarChar(160)
+ measured_at DateTime @db.DateTime(3)
+ ends_at DateTime? @db.DateTime(3)
+ source_offset_min Int?
+ synced_at DateTime @default(now()) @db.DateTime(3)
+ generation Int
+ version Int @default(1)
+ current_correction_id String? @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@unique([source_id,record_key])
+ @@index([source_id,measured_at])
+ bpm Int
+}
+model step_records {
+ id String @id @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ record_key String @db.VarChar(64)
+ upstream_id String? @db.VarChar(160)
+ measured_at DateTime @db.DateTime(3)
+ ends_at DateTime? @db.DateTime(3)
+ source_offset_min Int?
+ synced_at DateTime @default(now()) @db.DateTime(3)
+ generation Int
+ version Int @default(1)
+ current_correction_id String? @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@unique([source_id,record_key])
+ @@index([source_id,measured_at])
+ steps Int
+}
+model activity_records {
+ id String @id @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ record_key String @db.VarChar(64)
+ upstream_id String? @db.VarChar(160)
+ measured_at DateTime @db.DateTime(3)
+ ends_at DateTime? @db.DateTime(3)
+ source_offset_min Int?
+ synced_at DateTime @default(now()) @db.DateTime(3)
+ generation Int
+ version Int @default(1)
+ current_correction_id String? @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@unique([source_id,record_key])
+ @@index([source_id,measured_at])
+ activity_type String @db.VarChar(48)
+ distance_m Decimal? @db.Decimal(16,4)
+ duration_sec Int?
+}
+model health_daily_summaries {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ local_day DateTime @db.Date
+ timezone String @db.VarChar(64)
+ metric String @db.VarChar(24)
+ unit String @db.VarChar(16)
+ value Decimal? @db.Decimal(16,4)
+ stats Json?
+ sample_count Int @default(0)
+ coverage String @default("missing") @db.VarChar(20)
+ revision Int @default(1)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@unique([user_id,metric,local_day])
+}
+model health_baselines {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ metric String @db.VarChar(24)
+ as_of_day DateTime @db.Date
+ window_days Int
+ cutoff_min Int @default(1440)
+ mean_value Decimal? @db.Decimal(16,4)
+ valid_days Int @default(0)
+ change_label String @default("insufficient_data") @db.VarChar(32)
+ computed_at DateTime @default(now()) @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@unique([user_id,metric,as_of_day,window_days,cutoff_min])
+}
+model health_record_corrections {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ metric String @db.VarChar(24)
+ record_id String @db.VarChar(36)
+ generation Int
+ kind String @db.VarChar(16)
+ value Decimal? @db.Decimal(16,4)
+ note String? @db.Text
+ version Int @default(1)
+ record_version Int
+ is_current Boolean @default(true)
+ revoked_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@index([source_id,metric,record_id])
+ @@index([source_id,generation])
+ @@index([user_id,created_at,id])
+}
+model manual_health_records {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ kind String @db.VarChar(20)
+ at DateTime @db.DateTime(3)
+ duration_minutes Int?
+ description String? @db.Text
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@index([user_id,at,id])
 }

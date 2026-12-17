@@ -10,14 +10,16 @@ import { createModule,configure } from './app';
 import {ProfileService} from './profiles/service';
 import {HuaweiService} from './huawei/service';
 import {HuaweiOAuth,huaweiConfig} from './huawei/provider';
+import {HealthService} from './health/service';
 async function main(){
  const c=config(process.env),infra=new Infrastructure(c.REDIS_URL);
  let huawei:HuaweiService|undefined;
  try{
   await infra.ready();
   const auth=new AuthService(new MysqlStore(infra.db),c.JWT_SECRET);
-  huawei=new HuaweiService(infra.db,auth,infra.redis,new HuaweiOAuth(huaweiConfig(process.env)));
-  @Module({imports:[createModule(auth,new ProfileService(infra.db,auth,infra.redis),huawei),ScheduleModule.forRoot()],providers:[{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
+  const health=new HealthService(infra.db,auth);
+  huawei=new HuaweiService(infra.db,auth,infra.redis,new HuaweiOAuth(huaweiConfig(process.env)),undefined,(tx,input)=>health.purgeImported(tx,input));
+  @Module({imports:[createModule(auth,new ProfileService(infra.db,auth,infra.redis),huawei,health),ScheduleModule.forRoot()],providers:[{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
   class Root{}
   const app=await NestFactory.create(Root);
   configure(app);

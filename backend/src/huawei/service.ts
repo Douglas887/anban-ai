@@ -21,7 +21,7 @@ export class HuaweiService{
  private vault?:CredentialVault;
  private closing=false;
  private shutdown?:Promise<void>;
- constructor(private db:PrismaClient,private auth:AuthService,private redis:Redis,readonly provider:OAuthProvider,private driver?:HealthSyncDriver){
+ constructor(private db:PrismaClient,private auth:AuthService,private redis:Redis,readonly provider:OAuthProvider,private driver?:HealthSyncDriver,private localPurge?:HealthSyncDriver['purge']){
   if(provider.config.enabled)this.vault=new CredentialVault(provider.config.encryptionKey,provider.config.keyRef);
   const options=redis.options;
   const connection={host:options.host,port:options.port,username:options.username,password:options.password,db:options.db,tls:options.tls};
@@ -225,8 +225,9 @@ export class HuaweiService{
     if(current.status==='completed')return;
     if(current.mode==='delete'){
      const imported=await tx.health_sync_logs.aggregate({where:{task:{batch:{authorization_id:record.authorization_id,generation:{lte:record.generation}}}},_sum:{applied:true}});
-     if(imported._sum.applied&&!this.driver?.purge)throw new ApiError(503,12003,'数据清理适配尚未就绪');
-     if(this.driver?.purge)await this.driver.purge(tx,{userId:record.authorization.user_id,authorizationId:record.authorization_id,throughGeneration:record.generation});
+     const purge=this.localPurge??this.driver?.purge?.bind(this.driver);
+     if(imported._sum.applied&&!purge)throw new ApiError(503,12003,'数据清理适配尚未就绪');
+     if(purge)await purge(tx,{userId:record.authorization.user_id,authorizationId:record.authorization_id,throughGeneration:record.generation});
      const where={batch:{authorization_id:record.authorization_id,generation:{lte:record.generation}}};
      await tx.health_sync_logs.deleteMany({where:{task:where}});
      await tx.health_sync_tasks.deleteMany({where});

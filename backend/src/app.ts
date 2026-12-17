@@ -8,6 +8,8 @@ import {ProfileService} from './profiles/service';
 import {ProfileController} from './profiles/controller';
 import {HuaweiService} from './huawei/service';
 import {HuaweiController} from './huawei/controller';
+import {HealthService} from './health/service';
+import {HealthController} from './health/controller';
 const username=z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{3,31}$/).refine(s=>!['admin','administrator','system','anban','root'].includes(s.toLowerCase()));
 const password=z.string().min(8).max(128);
 const login=z.object({username,password,device_id:z.string().min(1).max(128),device_name:z.string().min(1).max(80)}).strict();
@@ -41,8 +43,8 @@ export function configure(app:INestApplication){
  app.useGlobalInterceptors({intercept:(context,next)=>next.handle().pipe(map(data=>({code:0,message:'success',data,request_id:context.switchToHttp().getRequest().requestId})))});
  app.enableShutdownHooks();
 }
-export function createModule(service:AuthService,profiles?:ProfileService,huawei?:HuaweiService){
- @Module({controllers:[AuthController,...(profiles?[ProfileController]:[]),...(huawei?[HuaweiController]:[])],providers:[{provide:AuthService,useValue:service},...(profiles?[{provide:ProfileService,useValue:profiles}]:[]),...(huawei?[{provide:HuaweiService,useValue:huawei}]:[])]})
+export function createModule(service:AuthService,profiles?:ProfileService,huawei?:HuaweiService,health?:HealthService){
+ @Module({controllers:[AuthController,...(profiles?[ProfileController]:[]),...(huawei?[HuaweiController]:[]),...(health?[HealthController]:[])],providers:[{provide:AuthService,useValue:service},...(profiles?[{provide:ProfileService,useValue:profiles}]:[]),...(huawei?[{provide:HuaweiService,useValue:huawei}]:[]),...(health?[{provide:HealthService,useValue:health}]:[])]})
  class AppModule{}
  return AppModule;
 }

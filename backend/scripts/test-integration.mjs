@@ -23,7 +23,7 @@ try{
  const port=(name,containerPort)=>JSON.parse(docker('inspect','--format','{{json .NetworkSettings.Ports}}',name))[containerPort+'/tcp'][0].HostPort;
  const databaseUrl='mysql://root:'+mysqlPassword+'@127.0.0.1:'+port(mysqlName,3306)+'/'+database;
  const redisUrl='redis://:'+redisPassword+'@127.0.0.1:'+port(redisName,6379)+'/0';
- const env={...process.env,DATABASE_URL:databaseUrl,REDIS_URL:redisUrl,JWT_SECRET:randomBytes(48).toString('hex'),ANBAN_ISOLATED_TEST:runId,ANBAN_TEST_REDIS_CONTAINER:redisName};
+ const env={...process.env,DATABASE_URL:databaseUrl,REDIS_URL:redisUrl,JWT_SECRET:randomBytes(48).toString('hex'),ANBAN_ISOLATED_TEST:runId,ANBAN_TEST_REDIS_CONTAINER:redisName,ANBAN_TEST_MYSQL_CONTAINER:mysqlName};
  const db=new PrismaClient({datasources:{db:{url:databaseUrl}}});
  const redis=new Redis(redisUrl,{lazyConnect:true,maxRetriesPerRequest:1,retryStrategy:()=>null});redis.on('error',()=>{});
  try{

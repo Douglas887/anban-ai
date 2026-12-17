@@ -2,7 +2,7 @@
 
 [数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。所有图均表示拟议关系。
 
-API01–03已建21张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图仅表示当前API03结构；后续分域图保留66张业务候选关系。当前实施额外的批次与清理任务两表用于持久恢复，尚无真实华为健康明细。
+API01–04已建30张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前API03/04结构；后续分域图保留66张业务候选关系。当前额外的批次与清理任务两表用于持久恢复，尚无真实华为健康读取或明细写入器。
 
 ```mermaid
 erDiagram
@@ -12,6 +12,22 @@ erDiagram
     external_authorizations ||--o{ health_sync_batches : authorization_id
     health_sync_batches ||--o{ health_sync_tasks : batch_id
     health_sync_tasks ||--o{ health_sync_logs : task_id
+```
+
+当前D04物理关系如下。current_correction_id与record_id是按指标白名单、本人来源、授权代次及版本复核的受控引用，不冒充跨表数据库外键；订正保留独立代次，原明细归档后仍能清理。
+
+```mermaid
+erDiagram
+    external_authorizations ||--o{ health_data_sources : authorization_id
+    health_data_sources ||--o{ sleep_records : source_id
+    health_data_sources ||--o{ heart_rate_records : source_id
+    health_data_sources ||--o{ step_records : source_id
+    health_data_sources ||--o{ activity_records : source_id
+    health_data_sources ||--o{ health_record_corrections : source_id
+    users ||--o{ health_record_corrections : user_id
+    users ||--o{ health_daily_summaries : user_id
+    users ||--o{ health_baselines : user_id
+    users ||--o{ manual_health_records : user_id
 ```
 
 ## 跨域总览

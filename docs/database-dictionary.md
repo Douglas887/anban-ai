@@ -4,7 +4,7 @@
 
 ## 当前实施映射
 
-API01–03共21张物理表，未落地的候选表不提前创建。API03在原业务候选模型之外增加两张持久支撑表health_sync_batches与authorization_cleanup_tasks；原66张业务候选表的数量不包含它们。users等实体沿用UUID主键，roles用整数，user_roles为联合主键。user_profiles与user_settings以user_id为主键。预设目录使用稳定字符串代码。
+API01–04共30张物理表，未落地的候选表不提前创建。API03在原业务候选模型之外增加两张持久支撑表health_sync_batches与authorization_cleanup_tasks；原66张业务候选表的数量不包含它们。API04按D04候选结构增加九表，当前未安装真实健康读取或供应商映射。users等实体沿用UUID主键，roles用整数，user_roles为联合主键。user_profiles与user_settings以user_id为主键。预设目录使用稳定字符串代码。
 
 | 候选字段或约束 | 当前实施 |
 | --- | --- |
@@ -30,6 +30,21 @@ API03第三个增量迁移的物理映射如下。授权状态仅表示应用OAu
 | health_sync_logs | UUID，task_id/attempt唯一，尝试状态、接收/应用计数、时间和脱敏错误码；不存上游原始响应或令牌 |
 
 授权变更、清理及每页提交复用本人users行锁。代次核验后才提交数据适配事务。数据库/Redis跨系统写入中断靠queued记录恢复扫描弥补；新周期任务、Redis全量丢失的running重建及实际健康明细去重仍待后续验证。健康同步与清理各自使用独立队列，消息仅含任务ID。
+
+API04第四迁移增加以下九张物理表；内部主键/外键统一复用VARCHAR(36) UUID。原候选表中的BIGINT及默认共有字段不覆盖已实施模型。
+
+| 表或字段 | 当前实施与一致性 |
+| --- | --- |
+| health_data_sources | 授权外键，authorization_id/source_key唯一，保留可空device_label；没有公开来源创建/数据导入接口 |
+| sleep_records / heart_rate_records / step_records / activity_records | 来源外键、source_id/record_key唯一；generation保存记录代次，version初始1；current_correction_id为受控引用，服务层核验本人来源/指标/代次/版本，非多态数据库外键；时刻UTC DATETIME(3) |
+| 时长与数值 | 原始睡眠duration_sec非空INT，活动duration_sec可空INT；steps、bpm为INT，distance_m为DECIMAL(16,4)，阶段JSON可空；对外时长换算min，实际字段映射与去重写入器未接入 |
+| health_daily_summaries / health_baselines | 用户外键，数值DECIMAL(16,4)可空；原候选唯一键保留，baseline cutoff_min默认1440；当前查询从规范化原始记录即时计算，不读取可能过期缓存，不自动执行归档或补填 |
+| health_record_corrections | 用户及来源外键，record_id/metric受控多态；增加generation、record_version、is_current，generation按原始记录保存并建立来源/代次索引；原始明细归档后仍可按来源和代次清理正文 |
+| 订正状态 | 用户锁串行比较记录version，新订正追加，旧订正is_current=false且提升其version；撤销当前订正恢复原值，不恢复更旧订正；记录与订正均提升相应版本，缓存失效同事务 |
+| manual_health_records | 用户外键，按user_id/at/id索引；kind五种自述类型，正文及duration可空；独立于穿戴统计，删除时物理清除正文 |
+| idempotency_records资源信息 | 增可空resource_kind/resource_id及用户/资源索引，原模块继续可空。手动删除及穿戴订正清理将相关result设为tombstone，保留请求摘要防止旧键复活数据；重放返回409 |
+
+未知结束时间记录不能被完整统计静默忽略，区间冲突或无法可靠拆分时返回不可比且无推断数值。实际0值保留，缺失不填0。全部测试夹具仅写随机临时库，不表示已有真实穿戴数据。
 
 ## 每表共有字段
 

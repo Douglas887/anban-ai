@@ -20,8 +20,10 @@ const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 async function start(){
  const port=await new Promise<number>((resolve,reject)=>{const s=createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=(s.address() as {port:number}).port;s.close(()=>resolve(p));});});
  base='http://127.0.0.1:'+port+'/api/v1';
- child=spawn(process.execPath,['dist/main.js'],{env:{...process.env,PORT:String(port)},stdio:'ignore'});
- for(let i=0;i<60;i++){try{if((await fetch(base+'/auth/me')).status===401)return;}catch{}if(child.exitCode!==null)throw Error('Backend failed to boot against isolated services');await sleep(250);}
+ let bootOutput='';
+ child=spawn(process.execPath,['dist/main.js'],{env:{...process.env,PORT:String(port)},stdio:['ignore','pipe','pipe']});
+ const capture=(chunk:Buffer)=>{bootOutput=(bootOutput+chunk.toString()).slice(-16000);};child.stdout!.on('data',capture);child.stderr!.on('data',capture);
+ for(let i=0;i<60;i++){try{if((await fetch(base+'/auth/me')).status===401)return;}catch{}if(child.exitCode!==null){const codes=[...new Set(bootOutput.match(/\b(?:EADDRINUSE|EACCES|EPERM|ETIMEDOUT|ECONNREFUSED|P10\d\d)\b/g)??[])];throw Error('Backend failed to boot against isolated services; exit='+child.exitCode+' codes='+codes.join(','));}await sleep(250);}
  throw Error('Backend startup timeout');
 }
 async function stop(){if(child&&child.exitCode===null){await new Promise<void>(r=>{child.once('exit',()=>r());child.kill();});}}

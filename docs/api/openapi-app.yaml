@@ -6851,6 +6851,7 @@ components:
         metric: {type: string, enum: [sleep_duration, heart_rate, steps, activity_duration]}
         granularity: {type: string, enum: [hour, day, week, month]}
         unit: {type: string}
+        aggregation: {type: string, enum: [daily, sample_mean, mean, weighted_mean, sum], description: 日值、小时样本均值、有效日均值、样本量加权均值或有效值合计}
         points:
           type: array
           items: {$ref: '#/components/schemas/Point'}
@@ -6906,12 +6907,12 @@ components:
       type: object
       additionalProperties: false
       properties:
-        record_id: {type: string, minLength: 1}
+        record_id: {type: string, minLength: 1, maxLength: 36}
         metric: {type: string, enum: [sleep_duration, heart_rate, steps, activity_duration]}
         kind: {type: string, enum: [invalid, replace, note]}
-        value: {type: number}
-        note: {type: string}
-        version: {type: integer, minimum: 1}
+        value: {type: number, minimum: 0, maximum: 2147483647, multipleOf: 0.0001}
+        note: {type: string, minLength: 1, maxLength: 2000}
+        version: {type: integer, minimum: 1, maximum: 2147483646}
       required:
         - record_id
         - metric
@@ -6938,6 +6939,8 @@ components:
         note: {type: string}
         revoked: {type: boolean}
         version: {type: integer, minimum: 1}
+        current: {type: boolean, description: 是否为当前生效订正；被替代的历史订正不能覆盖新订正}
+        record_version: {type: integer, minimum: 1, description: 本次创建或撤销完成时的明细版本，当前版本应重查Reading}
       required:
         - id
         - record_id
@@ -6970,8 +6973,8 @@ components:
       properties:
         kind: {type: string, enum: [sleep, nap, exercise, energy, fatigue]}
         at: {type: string, format: date-time}
-        duration_minutes: {type: integer, minimum: 1}
-        description: {type: string}
+        duration_minutes: {type: integer, minimum: 1, maximum: 10080}
+        description: {type: string, minLength: 1, maxLength: 2000}
       required:
         - kind
         - at
