@@ -63,7 +63,8 @@ export class ProfileService {
  overview(token:string){return this.read(token,async(tx,id)=>{
   const [profile,interests,goals,settings,user,prefs]=await Promise.all([this.profile(tx,id),this.selected(tx,id,'interests'),this.selected(tx,id,'goals'),this.settings(tx,id),tx.users.findUniqueOrThrow({where:{id}}),tx.user_settings.findUnique({where:{user_id:id}})]);
   const parts=[{name:'profile',weight:20,done:!!(profile.nickname||profile.grade||profile.avatar_file_id)},{name:'interests',weight:25,done:interests.length>0},{name:'goals',weight:20,done:goals.length>0},{name:'routine',weight:15,done:!!(profile.wake_time&&profile.sleep_time)},{name:'care',weight:20,done:prefs?.care_configured??false}];
-  return {profile,interests,goals,settings,completeness:{percent:parts.filter(p=>p.done).reduce((n,p)=>n+p.weight,0),missing:parts.filter(p=>!p.done).map(p=>p.name)},huawei_authorized:false,timetable_configured:false,onboarding:visible({status:user.onboarding_status,step:user.onboarding_step})};
+  const authorization=await tx.external_authorizations.findUnique({where:{user_id_provider:{user_id:id,provider:'huawei'}}});
+  return {profile,interests,goals,settings,completeness:{percent:parts.filter(p=>p.done).reduce((n,p)=>n+p.weight,0),missing:parts.filter(p=>!p.done).map(p=>p.name)},huawei_authorized:authorization?.status==='active',timetable_configured:false,onboarding:visible({status:user.onboarding_status,step:user.onboarding_step})};
  });}
  getProfile(token:string){return this.read(token,(tx,id)=>this.profile(tx,id));}
  getSettings(token:string){return this.read(token,(tx,id)=>this.settings(tx,id));}

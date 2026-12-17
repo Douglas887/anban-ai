@@ -4,19 +4,32 @@
 
 ## 当前实施映射
 
-API01及API02共十五张物理表，未落地的候选表不提前创建。users等实体沿用UUID主键，roles用整数，user_roles为联合主键。user_profiles与user_settings以user_id为主键。预设目录使用稳定字符串代码。
+API01–03共21张物理表，未落地的候选表不提前创建。API03在原业务候选模型之外增加两张持久支撑表health_sync_batches与authorization_cleanup_tasks；原66张业务候选表的数量不包含它们。users等实体沿用UUID主键，roles用整数，user_roles为联合主键。user_profiles与user_settings以user_id为主键。预设目录使用稳定字符串代码。
 
 | 候选字段或约束 | 当前实施 |
 | --- | --- |
 | user_profiles.avatar_id | avatar_file_id，引用共享files元数据，核对本人及ready/有效期/用途 |
 | 作息TIME字段 | 使用VARCHAR(5)保存HH:mm并在接口校验 |
 | user_settings配置 | 增加care_configured区分默认值与主动设置，未配置不计完整度 |
-| 幂等status/result_ref | 当前短事务结束后才有可见记录，result JSON保存API02结果，键按用户、操作和UUID唯一 |
+| 幂等status/result_ref | 当前短事务结束后才有可见记录，result JSON保存API02及API03写入结果，键按用户、操作和UUID唯一 |
 | 来源和ID类型 | 本人关联使用VARCHAR(36)，预设兴趣目标使用VARCHAR(64) |
 | 私人兴趣和目标 | normalized_name采用二进制排序规则，与服务端NFKC归一后去重一致 |
 | 预设引用与自定义二选一 | CHECK约束，预设ID外键禁止级联更新以兼容MySQL限制 |
 
 候选ER图仍表达业务域关系。API02实现不增加模型调用、上传入口或通知发送。幂等结果24小时后不可重放，过期记录的自动清理尚待任务模块接入。
+
+API03第三个增量迁移的物理映射如下。授权状态仅表示应用OAuth，不承诺数据已开放；没有健康读写适配时不创建真实明细或填充零值。
+
+| 实施表 | 当前结构与约束 |
+| --- | --- |
+| external_authorizations | UUID，user_id/provider唯一，实际scopes JSON，generation隔离撤权，flow_version隔离旧回调；保存最近同步和最新清理单状态 |
+| authorization_credentials | authorization_id主键及外键，AES-GCM密文、key_ref和有效期，不存明文访问/刷新凭证 |
+| authorization_cleanup_tasks | UUID，授权外键、目标代次、keep/delete、状态和脱敏错误码；保存每次清理查询结果，不被后一次覆盖 |
+| health_sync_batches | UUID，授权外键、代次、触发方式、阶段和聚合状态；持久承载App任务ID |
+| health_sync_tasks | UUID，batch_id/metric/phase唯一，窗口、游标、尝试数、分指标覆盖及错误；按queued状态恢复入队 |
+| health_sync_logs | UUID，task_id/attempt唯一，尝试状态、接收/应用计数、时间和脱敏错误码；不存上游原始响应或令牌 |
+
+授权变更、清理及每页提交复用本人users行锁。代次核验后才提交数据适配事务。数据库/Redis跨系统写入中断靠queued记录恢复扫描弥补；新周期任务、Redis全量丢失的running重建及实际健康明细去重仍待后续验证。健康同步与清理各自使用独立队列，消息仅含任务ID。
 
 ## 每表共有字段
 

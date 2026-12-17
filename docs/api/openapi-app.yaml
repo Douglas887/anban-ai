@@ -387,7 +387,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ServiceError'}
               example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
-      description: API02已实施。华为和课表模块未接入时对应配置标志为false。完整度不限制使用。
+      description: API02已实施。华为标志代表当前有效应用授权，不表示健康数据已验证可读；课表未接入时为false。完整度不限制使用。
   /api/v1/users/me/profile:
     get:
       tags:
@@ -859,6 +859,7 @@ paths:
         - API03 华为授权与同步
       operationId: postHuaweiAuthorize
       summary: 发起绑定，授权状态与当前账号绑定
+      description: 默认关闭，未配置返回503/12003。state一次性、10分钟并绑定发起会话。华为权限尚未获批，真实授权待验证。
       security:
         - {UserJWT: []}
       responses:
@@ -906,6 +907,7 @@ paths:
         - API03 华为授权与同步
       operationId: getHuaweiCallback
       summary: 校验一次性状态及回调结果，授权码仅服务端兑换，实际回调参数待实测
+      description: code与error必须且只能有一个。兑换前后核验原会话及授权代次；data_access=unverified不代表健康记录可读。
       security: []
       parameters:
         - name: state
@@ -6728,6 +6730,7 @@ components:
           type: array
           items: {type: string}
         last_sync_at: {type: string, format: date-time}
+        data_access: {type: string, enum: [unverified], description: 本轮尚未验证真实健康记录可读性}
       required:
         - status
         - scopes

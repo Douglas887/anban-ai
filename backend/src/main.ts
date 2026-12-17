@@ -8,12 +8,16 @@ import { MysqlStore } from './database/store';
 import { AuthService } from './auth/service';
 import { createModule,configure } from './app';
 import {ProfileService} from './profiles/service';
+import {HuaweiService} from './huawei/service';
+import {HuaweiOAuth,huaweiConfig} from './huawei/provider';
 async function main(){
  const c=config(process.env),infra=new Infrastructure(c.REDIS_URL);
+ let huawei:HuaweiService|undefined;
  try{
   await infra.ready();
   const auth=new AuthService(new MysqlStore(infra.db),c.JWT_SECRET);
-  @Module({imports:[createModule(auth,new ProfileService(infra.db,auth,infra.redis)),ScheduleModule.forRoot()]})
+  huawei=new HuaweiService(infra.db,auth,infra.redis,new HuaweiOAuth(huaweiConfig(process.env)));
+  @Module({imports:[createModule(auth,new ProfileService(infra.db,auth,infra.redis),huawei),ScheduleModule.forRoot()],providers:[{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
   class Root{}
   const app=await NestFactory.create(Root);
   configure(app);
@@ -26,9 +30,7 @@ async function main(){
     next();
    }catch{res.status(503).json({code:90008,message:'服务暂不可用',data:null,request_id:req.requestId});}
   });
-  const shutdown=()=>void infra.close();
-  process.once('SIGINT',shutdown);process.once('SIGTERM',shutdown);
   await app.listen(c.PORT,'127.0.0.1');
- }catch{await infra.close();throw Error('Backend startup failed; verify MySQL, Redis and configuration');}
+ }catch{try{await huawei?.onModuleDestroy();}finally{await infra.close();}throw Error('Backend startup failed; verify MySQL, Redis and configuration');}
 }
 main().catch(()=>{console.error('Backend startup failed; verify MySQL, Redis and configuration');process.exitCode=1;});

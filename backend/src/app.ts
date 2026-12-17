@@ -6,6 +6,8 @@ import { AuthService } from './auth/service';
 import { ApiError } from './auth/store';
 import {ProfileService} from './profiles/service';
 import {ProfileController} from './profiles/controller';
+import {HuaweiService} from './huawei/service';
+import {HuaweiController} from './huawei/controller';
 const username=z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{3,31}$/).refine(s=>!['admin','administrator','system','anban','root'].includes(s.toLowerCase()));
 const password=z.string().min(8).max(128);
 const login=z.object({username,password,device_id:z.string().min(1).max(128),device_name:z.string().min(1).max(80)}).strict();
@@ -34,13 +36,13 @@ class Errors implements ExceptionFilter {
 import { map } from 'rxjs';
 export function configure(app:INestApplication){
  app.setGlobalPrefix('api/v1');
- app.use((req:any,res:any,next:any)=>{req.requestId=randomUUID();res.setHeader('X-Request-ID',req.requestId);res.setHeader('Cache-Control','no-store');next();});
+ app.use((req:any,res:any,next:any)=>{req.requestId=randomUUID();res.setHeader('X-Request-ID',req.requestId);res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');next();});
  app.useGlobalFilters(new Errors());
  app.useGlobalInterceptors({intercept:(context,next)=>next.handle().pipe(map(data=>({code:0,message:'success',data,request_id:context.switchToHttp().getRequest().requestId})))});
  app.enableShutdownHooks();
 }
-export function createModule(service:AuthService,profiles?:ProfileService){
- @Module({controllers:[AuthController,...(profiles?[ProfileController]:[])],providers:[{provide:AuthService,useValue:service},...(profiles?[{provide:ProfileService,useValue:profiles}]:[])]})
+export function createModule(service:AuthService,profiles?:ProfileService,huawei?:HuaweiService){
+ @Module({controllers:[AuthController,...(profiles?[ProfileController]:[]),...(huawei?[HuaweiController]:[])],providers:[{provide:AuthService,useValue:service},...(profiles?[{provide:ProfileService,useValue:profiles}]:[]),...(huawei?[{provide:HuaweiService,useValue:huawei}]:[])]})
  class AppModule{}
  return AppModule;
 }

@@ -26,6 +26,7 @@ model users {
  goals user_goals[]
  files files[]
  idempotency idempotency_records[]
+ external_authorizations external_authorizations[]
 }
 model roles {
  id Int @id @default(autoincrement())
@@ -173,4 +174,94 @@ model idempotency_records {
  user users @relation(fields:[user_id],references:[id])
  @@unique([user_id,operation,idem_key])
  @@index([expires_at])
+}
+model external_authorizations {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ provider String @default("huawei") @db.VarChar(32)
+ status String @default("none") @db.VarChar(20)
+ scopes Json @default("[]")
+ generation Int @default(0)
+ flow_version Int @default(0)
+ last_synced_at DateTime? @db.DateTime(3)
+ revoked_at DateTime? @db.DateTime(3)
+ cleanup_job_id String? @unique @db.VarChar(36)
+ cleanup_status String? @db.VarChar(20)
+ cleanup_mode String? @db.VarChar(8)
+ cleanup_generation Int?
+ cleanup_error Int?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ credentials authorization_credentials?
+ batches health_sync_batches[]
+ cleanups authorization_cleanup_tasks[]
+ @@unique([user_id,provider])
+}
+model authorization_credentials {
+ authorization_id String @id @db.VarChar(36)
+ access_cipher String @db.Text
+ refresh_cipher String? @db.Text
+ key_ref String @db.VarChar(128)
+ expires_at DateTime @db.DateTime(3)
+ authorization external_authorizations @relation(fields:[authorization_id],references:[id])
+}
+model authorization_cleanup_tasks {
+ id String @id @db.VarChar(36)
+ authorization_id String @db.VarChar(36)
+ generation Int
+ mode String @db.VarChar(8)
+ status String @default("queued") @db.VarChar(20)
+ error_code Int?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ authorization external_authorizations @relation(fields:[authorization_id],references:[id])
+ @@index([status,updated_at])
+}
+model health_sync_batches {
+ id String @id @db.VarChar(36)
+ authorization_id String @db.VarChar(36)
+ generation Int
+ trigger_type String @db.VarChar(20)
+ phase String @db.VarChar(20)
+ status String @default("queued") @db.VarChar(20)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ authorization external_authorizations @relation(fields:[authorization_id],references:[id])
+ tasks health_sync_tasks[]
+ @@index([authorization_id,created_at])
+}
+model health_sync_tasks {
+ id String @id @db.VarChar(36)
+ batch_id String @db.VarChar(36)
+ metric String @db.VarChar(24)
+ phase String @db.VarChar(20)
+ range_start DateTime @db.DateTime(3)
+ range_end DateTime @db.DateTime(3)
+ state String @default("queued") @db.VarChar(20)
+ cursor_value String? @db.Text
+ attempts Int @default(0)
+ error_code Int?
+ covered_from DateTime? @db.DateTime(3)
+ covered_to DateTime? @db.DateTime(3)
+ last_success_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ batch health_sync_batches @relation(fields:[batch_id],references:[id])
+ logs health_sync_logs[]
+ @@unique([batch_id,metric,phase])
+ @@index([state,updated_at])
+}
+model health_sync_logs {
+ id String @id @db.VarChar(36)
+ task_id String @db.VarChar(36)
+ attempt Int
+ status String @db.VarChar(20)
+ received Int @default(0)
+ applied Int @default(0)
+ error_code Int?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ finished_at DateTime? @db.DateTime(3)
+ task health_sync_tasks @relation(fields:[task_id],references:[id])
+ @@unique([task_id,attempt])
 }
