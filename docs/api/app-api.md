@@ -45,14 +45,20 @@ Content-Type: application/json
 | `PATCH /api/v1/users/me/onboarding` | 幂等 · `Guide` | 200 `Guide` | 更新引导进度，允许跳过和补填 |
 | `GET /api/v1/interests` | 无 | 200 `List<Tag>` | 获取预设兴趣和分类 |
 | `GET /api/v1/users/me/interests` | 无 | 200 `List<Tag>` | 查看预设与个人兴趣 |
-| `PUT /api/v1/users/me/interests` | 幂等 · `Choice` | 200 `List<Tag>` | 替换本人兴趣，合并同名项 |
+| `PUT /api/v1/users/me/interests` | 幂等 · `InterestChoice` | 200 `List<Tag>` | 替换本人兴趣，合并同名项 |
 | `GET /api/v1/goals` | 无 | 200 `List<Tag>` | 列出预设成长目标 |
 | `GET /api/v1/users/me/goals` | 无 | 200 `List<Tag>` | 查看个人成长目标 |
-| `PUT /api/v1/users/me/goals` | 幂等 · `Choice` | 200 `List<Tag>` | 替换个人目标，不建立阶段计划 |
+| `PUT /api/v1/users/me/goals` | 幂等 · `GoalChoice` | 200 `List<Tag>` | 替换个人目标，不建立阶段计划 |
 | `GET /api/v1/users/me/settings` | 无 | 200 `Settings` | 查看用户偏好与关怀配置 |
 | `PATCH /api/v1/users/me/settings` | 幂等 · `timezone?:string, preview?:full/summary/private, push_enabled?:boolean, feedback_use?:boolean` | 200 `Settings` | 更新一般设置，关怀规则通过API10修改 |
 
 ## API03 华为授权与同步
+
+基础代码已实施，默认关闭。未获批或配置未齐时授权返回503/12003；没有有效应用授权时同步返回403/12001，有授权但缺少已验证的健康读取/入库适配时返回503/12003。OAuth成功不表示健康记录可读，Grant增加`data_access:unverified`。本轮仅通过测试上游与空分页验证任务流程，未读到真实手环数据。
+
+state为10分钟、一次性且绑定发起安伴会话的随机值，code与error必须且只能提供一个；新流程、退出或异设备登录会使旧回调失效。撤权是安伴本地立即停止处理，未接远端撤权端点。keep/delete清理单可查询，已有导入而无删除适配时明确失败，用户仍可去华为授权管理撤回上游权限。
+
+任务引擎支持7天优先、补齐至30天、分指标重试，手动1分钟/启动15分钟冷却；参数为工程默认，待平台限额验证。每15秒仅恢复已提交queued任务，自动周期读取频率尚待确认。SSE重连返回当前快照，不重放历史事件。详见[运行与验证边界](../../backend/README.md)。
 
 | 方法与路径 | 输入 | 返回 data | 行为与约束 |
 | --- | --- | --- | --- |
@@ -68,6 +74,16 @@ Content-Type: application/json
 | `GET /api/v1/health/sync/history` | 查询 `cursor?:ID, limit?:positiveInt` | 200 `Cursor<Sync>` | 倒序查看历史同步任务 |
 
 ## API04 健康记录
+
+本轮接入应用侧规范化健康记录与自述接口，不安装真实华为读取适配。没有已导入记录时返回明确missing及空列表，不生成示例数据。自述sleep/nap/exercise/energy/fatigue独立存储，不进入穿戴摘要、趋势或基线。
+
+时长对外为min、内部为秒，心率bpm、步数steps。日期按用户设置时区解释，含首尾日；范围最多366天，列表默认20/最多100，单次统计最多50000条明细，超限明确13001。游标绑定本人、指标、日期过滤及查询时区，改变条件须重新分页。1y窗口为365个自然日。小时粒度仅支持最多31天的心率点样本，按当地日界开始的实际经过小时分桶；其他小时请求返回13001。
+
+睡眠按醒来日计；心率日值为样本均值；步数和活动仅加总不重叠的有效区间，跨日累计不按匀速拆分。缺结束时间的记录仍在起始日可见，统计不可比，不被静默忽略。覆盖窗口未知时partial，区间不可靠或冲突时incomparable，省略无法确认的数值。周/月返回aggregation：睡眠有效日均值、心率样本量加权均值、步数/活动有效日合计；缺日或非完整周/月保留partial。
+
+7/30天基线排除对比日，valid_days仅统计有有效值且查询窗口完整的自然日。完整窗口才返回描述性mean，涨跌/稳定阈值尚未确认，label不作判断；当天步数和活动不使用历史全天mean冒充同截止时刻比较。没有数据missing，样本不足insufficient_data。
+
+订正先核对本人来源、指标和Reading.version，保存独立原值与当前订正引用；replace/invalid/note互斥，计数/心率为整数，时长最多四位小数，不能超出已知区间。新订正替代旧订正，撤销当前订正恢复原值；被替代或已归档的原始记录返回13002。Correction.current区分当前与历史，record_version为该次变更完成时版本，应通过明细重查当前版本。订正与缓存失效同事务。手动记录删除后正文物理清除，创建幂等快照改为删除标记，旧创建键返回409，不能重放已删除正文。
 
 | 方法与路径 | 输入 | 返回 data | 行为与约束 |
 | --- | --- | --- | --- |
@@ -89,6 +105,18 @@ Content-Type: application/json
 
 ## API05 课表与个人日程
 
+十八个入口已实现基础能力，仅在独立临时库验证。所有资源绑定本人当前会话；写入UUID幂等，先锁本人、重验会话，再在同一事务比较学期/日程版本及保存变更记录。课程写入的version是学期聚合版本。查询日期成对提交、含首尾自然日，最多366天；课程和日程按声明时区展开，时刻存UTC，相邻区间不冲突。
+
+学期最多52周、24节，starts_on为教学第1周起点；weekday为周一1至周日7。课程最多32时段、周数不得超出学期。带日期GET课表增加occurrences；CourseItem增加version。调停课可用schedule_index从0定位course.times，同日多次课时必须指定，避免误改其他课次。
+
+个人日程支持daily/weekly；weekly省略weekdays时使用起始星期，until省略表示持续重复。单次最长7天，单次展开最多20000实例。重复保持当地墙钟，夏令时重叠选较早时刻，不存在的时刻返回422/14003，allow_conflict不能跳过时间校验。写入冲突检查最多覆盖起点后366个自然日，并覆盖末次跨日实例尾部；Event.checked_until说明已检查的实例日期截止，不保证无限未来。GET实例及single修改返回occurrence_date，标识原实例日期而非改动后日期。future拆分并迁移后续例外，新规则不能承载时409；删除保留已开始历史，同时移除尚未开始的移动例外。提醒目前仅保存配置与更新代次，尚无实际投递。
+
+空档仅是候选。建议优先morning/afternoon/evening显式偏好，随后提供其他候选，不创建日程。场景仅依据真实课次、日程与关怀设置；空学期仍unknown，上课muted=true，不从标题猜测考试或自习。
+
+截图识别生产适配器尚未接入，POST recognize默认503/20001且不造任务。基础队列仅在注入识别器后工作；临时测试使用测试替身。图片元数据须本人ready、purpose=timetable、未过期，支持JPEG/PNG/WebP，最多10张、每张10MiB、合计40MiB；实际文件上传和本体验证仍待API06。草稿24小时过期、最多3次尝试、单次上游超时30秒，运行前后核验会话、文件、学期版本与尝试代次。只生成字段问题、可验证冲突和diff，不直接写课表。
+
+Import.version为识别时base_version；确认须当前版本相同。草稿新课ID为new:UUID；已有课程只能用本人课程ID。merge保留未列课程；replace也不自动删除，只有显式remove_ids列出的预览absent课程才移除，merge不接受删除。个人日程保持。导入和文件引用释放同事务，过期草稿正文与文件引用定时清理。
+
 | 方法与路径 | 输入 | 返回 data | 行为与约束 |
 | --- | --- | --- | --- |
 | `GET /api/v1/semesters` | 无 | 200 `List<Term>` | 列出学期和作息 |
@@ -100,10 +128,10 @@ Content-Type: application/json
 | `POST /api/v1/timetable/exceptions` | 幂等 · `Exception` | 200 `Table` | 新增或更新调课、停课或补课例外 |
 | `POST /api/v1/timetable/recognize` | 幂等 · `semester_id:ID, file_ids:NonEmptyList<id>` | 202 `Import` | 启动识别，图片须已校验且未超动态限制 |
 | `GET /api/v1/timetable/imports/{id}` | 无 | 200 `Import` | 返回识别草稿、低置信字段、冲突与增删改差异 |
-| `POST /api/v1/timetable/import` | 幂等 · `import_id:ID, version:positiveInt, mode:merge/replace, courses:List<CourseItem>, confirmed:true` | 200 `Table` | 提交已校对最终清单，版本冲突拒绝，缺失课程不自动删除，保留个人日程 |
+| `POST /api/v1/timetable/import` | 幂等 · `import_id:ID, version:positiveInt, mode:merge/replace, courses:List<CourseItem>, remove_ids?:List<ID>, confirmed:true` | 200 `Table` | 提交已校对最终清单，版本冲突拒绝，缺失课程不自动删除，保留个人日程 |
 | `GET /api/v1/personal-events` | 查询 `start_date:date, end_date:date` | 200 `List<Event>` | 展开范围内日程并应用例外 |
 | `POST /api/v1/personal-events` | 幂等 · `ScheduleInput` | 200 `Event` | 创建日程，重叠须显式确认 |
-| `PATCH /api/v1/personal-events/{id}` | 幂等 · `EventUpdate` | 200 `Event` | 按本次、未来或全部范围修改，重排提醒 |
+| `PATCH /api/v1/personal-events/{id}` | 幂等 · `EventUpdate` | 200 `Event` | 按本次、未来或全部范围修改，更新提醒代次，投递待接入 |
 | `DELETE /api/v1/personal-events/{id}` | 幂等 · 查询 `scope:single/future/all, occurrence_date:date, version:positiveInt` | 200 `Ack` | 按范围删除并保留已发生历史 |
 | `POST /api/v1/schedules/check-conflicts` | `start:date-time, end:date-time, exclude_event_id?:ID` | 200 `Conflict` | 仅检测冲突和备选时段 |
 | `GET /api/v1/schedules/free-time` | 查询 `date:date, min_duration_minutes?:positiveInt` | 200 `List<Period>` | 计算候选空档，不推断本人一定有空 |

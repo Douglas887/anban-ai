@@ -2,6 +2,53 @@
 
 [数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。所有图均表示拟议关系。
 
+API01–05已建40张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前API03–05结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用与日程变更记录共四表用于恢复及一致性，尚无真实华为健康读取、明细写入器或截图识别器。
+
+```mermaid
+erDiagram
+    users ||--o{ external_authorizations : user_id
+    external_authorizations ||--o| authorization_credentials : authorization_id
+    external_authorizations ||--o{ authorization_cleanup_tasks : authorization_id
+    external_authorizations ||--o{ health_sync_batches : authorization_id
+    health_sync_batches ||--o{ health_sync_tasks : batch_id
+    health_sync_tasks ||--o{ health_sync_logs : task_id
+```
+
+当前D04物理关系如下。current_correction_id与record_id是按指标白名单、本人来源、授权代次及版本复核的受控引用，不冒充跨表数据库外键；订正保留独立代次，原明细归档后仍能清理。
+
+```mermaid
+erDiagram
+    external_authorizations ||--o{ health_data_sources : authorization_id
+    health_data_sources ||--o{ sleep_records : source_id
+    health_data_sources ||--o{ heart_rate_records : source_id
+    health_data_sources ||--o{ step_records : source_id
+    health_data_sources ||--o{ activity_records : source_id
+    health_data_sources ||--o{ health_record_corrections : source_id
+    users ||--o{ health_record_corrections : user_id
+    users ||--o{ health_daily_summaries : user_id
+    users ||--o{ health_baselines : user_id
+    users ||--o{ manual_health_records : user_id
+```
+
+当前D05物理关系如下。课程软删除，原时段归档后保留例外；parent_event_id是服务端核验同用户的历史引用，未声明自引用外键。会话ID绑定由服务端重验，不复制令牌。
+
+```mermaid
+erDiagram
+    users ||--o{ semesters : user_id
+    semesters ||--o{ class_time_slots : semester_id
+    semesters ||--o{ courses : semester_id
+    courses ||--o{ course_schedules : course_id
+    class_time_slots ||--o{ course_schedules : first_slot_id
+    class_time_slots ||--o{ course_schedules : last_slot_id
+    course_schedules ||--o{ schedule_exceptions : schedule_id
+    users ||--o{ personal_events : user_id
+    personal_events ||--o{ personal_event_exceptions : event_id
+    semesters ||--o{ timetable_import_tasks : semester_id
+    timetable_import_tasks ||--o{ timetable_import_files : task_id
+    files ||--o{ timetable_import_files : file_id
+    users ||--o{ schedule_change_logs : user_id
+```
+
 ## 跨域总览
 
 箭头表示数据流或依赖。分域 ER 图只展开本域主键、外键和直接关联。连线标注子表字段，另一端的单线或分叉表示最多一行或多行，圆圈表示允许缺失。跨域表在所属章节展开。多态文件引用的业务目标由服务端校验，不绘制成物理外键。

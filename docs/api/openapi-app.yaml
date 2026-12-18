@@ -387,6 +387,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ServiceError'}
               example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+      description: API02已实施。华为标志代表当前有效应用授权，不表示健康数据已验证可读；课表未接入时为false。完整度不限制使用。
   /api/v1/users/me/profile:
     get:
       tags:
@@ -471,6 +472,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ServiceError'}
               example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+      description: 省略字段保留当前值，null清空；头像须为本人ready且未过期的avatar文件。最大长度与运行说明一致。
   /api/v1/users/me/onboarding:
     patch:
       tags:
@@ -600,7 +602,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/Choice'}
+            schema: {$ref: '#/components/schemas/InterestChoice'}
             example: {preset_ids: [], custom: []}
       parameters:
         - name: Idempotency-Key
@@ -715,7 +717,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/Choice'}
+            schema: {$ref: '#/components/schemas/GoalChoice'}
             example: {preset_ids: [], custom: []}
       parameters:
         - name: Idempotency-Key
@@ -806,7 +808,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                timezone: {type: string}
+                timezone: {type: string, maxLength: 64, description: Node Intl支持的时区标识，无效时返回422/11001}
                 preview: {type: string, enum: [full, summary, private]}
                 push_enabled: {type: boolean}
                 feedback_use: {type: boolean}
@@ -857,6 +859,7 @@ paths:
         - API03 华为授权与同步
       operationId: postHuaweiAuthorize
       summary: 发起绑定，授权状态与当前账号绑定
+      description: 默认关闭，未配置返回503/12003。state一次性、10分钟并绑定发起会话。华为权限尚未获批，真实授权待验证。
       security:
         - {UserJWT: []}
       responses:
@@ -904,6 +907,7 @@ paths:
         - API03 华为授权与同步
       operationId: getHuaweiCallback
       summary: 校验一次性状态及回调结果，授权码仅服务端兑换，实际回调参数待实测
+      description: code与error必须且只能有一个。兑换前后核验原会话及授权代次；data_access=unverified不代表健康记录可读。
       security: []
       parameters:
         - name: state
@@ -2511,6 +2515,11 @@ paths:
                 import_id: {type: string, minLength: 1}
                 version: {type: integer, minimum: 1}
                 mode: {type: string, enum: [merge, replace]}
+                remove_ids:
+                  type: array
+                  maxItems: 300
+                  description: 仅replace允许，必须显式列出预览diff.absent中的本人课程；缺失不自动删除
+                  items: {type: string, minLength: 1, maxLength: 36}
                 courses:
                   type: array
                   items: {$ref: '#/components/schemas/CourseItem'}
@@ -2526,7 +2535,7 @@ paths:
               version: 1
               mode: merge
               courses:
-                - id: draft1
+                - id: new:00000000-0000-4000-8000-000000000001
                   course: {name: 摄影, times: [{weekday: 1, first_slot: 1, last_slot: 2, weeks: [1, 2]}]}
               confirmed: true
       parameters:
@@ -2559,7 +2568,7 @@ paths:
                   semester_id: semester_id_01
                   version: 1
                   courses:
-                    - id: draft1
+                    - id: 00000000-0000-4000-8000-000000000002
                       course: {name: 摄影, times: [{weekday: 1, first_slot: 1, last_slot: 2, weeks: [1, 2]}]}
                   exceptions: []
                 request_id: req_01
@@ -6555,7 +6564,7 @@ components:
       additionalProperties: false
       properties:
         status: {type: string, enum: [pending, skipped, completed]}
-        step: {type: string, description: 当前引导步骤，完成或全程跳过可省略}
+        step: {type: string, description: 当前引导步骤，完成或全程跳过可省略, minLength: 1, maxLength: 40}
       required:
         - status
     ServiceError:
@@ -6633,10 +6642,10 @@ components:
       type: object
       additionalProperties: false
       properties:
-        nickname: {type: string}
-        avatar_file_id: {type: string, minLength: 1}
-        grade: {type: string}
-        bio: {type: string}
+        nickname: {type: string, maxLength: 64, minLength: 1}
+        avatar_file_id: {type: string, minLength: 1, maxLength: 36}
+        grade: {type: string, maxLength: 32, minLength: 1}
+        bio: {type: string, maxLength: 2000}
         wake_time: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
         sleep_time: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
     Tag:
@@ -6689,7 +6698,7 @@ components:
         percent: {type: integer, minimum: 0, maximum: 100}
         missing:
           type: array
-          items: {type: string}
+          items: {type: string, enum: [profile, interests, goals, routine, care]}
       required:
         - percent
         - missing
@@ -6697,10 +6706,10 @@ components:
       type: object
       additionalProperties: false
       properties:
-        nickname: {type: [string, 'null']}
-        avatar_file_id: {type: [string, 'null'], minLength: 1}
-        grade: {type: [string, 'null']}
-        bio: {type: [string, 'null']}
+        nickname: {type: [string, 'null'], maxLength: 64, minLength: 1}
+        avatar_file_id: {type: [string, 'null'], minLength: 1, maxLength: 36}
+        grade: {type: [string, 'null'], maxLength: 32, minLength: 1}
+        bio: {type: [string, 'null'], maxLength: 2000}
         wake_time: {type: [string, 'null'], pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
         sleep_time: {type: [string, 'null'], pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
       minProperties: 1
@@ -6726,6 +6735,7 @@ components:
           type: array
           items: {type: string}
         last_sync_at: {type: string, format: date-time}
+        data_access: {type: string, enum: [unverified], description: 本轮尚未验证真实健康记录可读性}
       required:
         - status
         - scopes
@@ -6846,6 +6856,7 @@ components:
         metric: {type: string, enum: [sleep_duration, heart_rate, steps, activity_duration]}
         granularity: {type: string, enum: [hour, day, week, month]}
         unit: {type: string}
+        aggregation: {type: string, enum: [daily, sample_mean, mean, weighted_mean, sum], description: 日值、小时样本均值、有效日均值、样本量加权均值或有效值合计}
         points:
           type: array
           items: {$ref: '#/components/schemas/Point'}
@@ -6901,12 +6912,12 @@ components:
       type: object
       additionalProperties: false
       properties:
-        record_id: {type: string, minLength: 1}
+        record_id: {type: string, minLength: 1, maxLength: 36}
         metric: {type: string, enum: [sleep_duration, heart_rate, steps, activity_duration]}
         kind: {type: string, enum: [invalid, replace, note]}
-        value: {type: number}
-        note: {type: string}
-        version: {type: integer, minimum: 1}
+        value: {type: number, minimum: 0, maximum: 2147483647, multipleOf: 0.0001}
+        note: {type: string, minLength: 1, maxLength: 2000}
+        version: {type: integer, minimum: 1, maximum: 2147483646}
       required:
         - record_id
         - metric
@@ -6933,6 +6944,8 @@ components:
         note: {type: string}
         revoked: {type: boolean}
         version: {type: integer, minimum: 1}
+        current: {type: boolean, description: 是否为当前生效订正；被替代的历史订正不能覆盖新订正}
+        record_version: {type: integer, minimum: 1, description: 本次创建或撤销完成时的明细版本，当前版本应重查Reading}
       required:
         - id
         - record_id
@@ -6965,8 +6978,8 @@ components:
       properties:
         kind: {type: string, enum: [sleep, nap, exercise, energy, fatigue]}
         at: {type: string, format: date-time}
-        duration_minutes: {type: integer, minimum: 1}
-        description: {type: string}
+        duration_minutes: {type: integer, minimum: 1, maximum: 10080}
+        description: {type: string, minLength: 1, maxLength: 2000}
       required:
         - kind
         - at
@@ -7006,14 +7019,15 @@ components:
       type: object
       additionalProperties: false
       properties:
-        name: {type: string}
+        name: {type: string, minLength: 1, maxLength: 80}
         starts_on: {type: string, format: date}
-        weeks: {type: integer, minimum: 1}
-        timezone: {type: string}
+        weeks: {type: integer, minimum: 1, maximum: 52}
+        timezone: {type: string, minLength: 1, maxLength: 64}
         slots:
           type: array
           items: {$ref: '#/components/schemas/Slot'}
           minItems: 1
+          maxItems: 24
       required:
         - name
         - starts_on
@@ -7024,7 +7038,7 @@ components:
       type: object
       additionalProperties: false
       properties:
-        slot: {type: integer, minimum: 1}
+        slot: {type: integer, minimum: 1, maximum: 24}
         start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
         end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
       required:
@@ -7043,6 +7057,10 @@ components:
         exceptions:
           type: array
           items: {$ref: '#/components/schemas/Exception'}
+        occurrences:
+          type: array
+          description: 提交日期范围时返回展开课次，基础courses保持完整
+          items: {$ref: '#/components/schemas/CourseOccurrence'}
       required:
         - semester_id
         - version
@@ -7054,19 +7072,32 @@ components:
       properties:
         id: {type: string, minLength: 1}
         course: {$ref: '#/components/schemas/Course'}
+        version: {type: integer, minimum: 1, description: 所属学期聚合版本}
       required:
         - id
         - course
+    CourseOccurrence:
+      type: object
+      additionalProperties: false
+      properties:
+        course_id: {type: string, minLength: 1}
+        schedule_index: {type: integer, minimum: 0, maximum: 31}
+        original_day: {type: string, format: date}
+        start: {type: string, format: date-time}
+        end: {type: string, format: date-time}
+        location: {type: string}
+      required: [course_id, schedule_index, original_day, start, end]
     Course:
       type: object
       additionalProperties: false
       properties:
-        name: {type: string}
-        teacher: {type: string}
+        name: {type: string, minLength: 1, maxLength: 100}
+        teacher: {type: string, maxLength: 64}
         times:
           type: array
           items: {$ref: '#/components/schemas/ClassTime'}
           minItems: 1
+          maxItems: 32
       required:
         - name
         - times
@@ -7075,13 +7106,14 @@ components:
       additionalProperties: false
       properties:
         weekday: {type: integer, minimum: 1, maximum: 7}
-        first_slot: {type: integer, minimum: 1}
-        last_slot: {type: integer, minimum: 1}
+        first_slot: {type: integer, minimum: 1, maximum: 24}
+        last_slot: {type: integer, minimum: 1, maximum: 24}
         weeks:
           type: array
-          items: {type: integer, minimum: 1}
+          items: {type: integer, minimum: 1, maximum: 52}
           minItems: 1
-        location: {type: string}
+          maxItems: 52
+        location: {type: string, maxLength: 128}
       required:
         - weekday
         - first_slot
@@ -7092,6 +7124,7 @@ components:
       additionalProperties: false
       properties:
         course_id: {type: string, minLength: 1}
+        schedule_index: {type: integer, minimum: 0, maximum: 31, description: 对应course.times从0开始的索引，同日多课次时必填}
         kind: {type: string, enum: [cancel, move, add]}
         original_day: {type: string, format: date}
         start: {type: string, format: date-time}
@@ -7120,6 +7153,7 @@ components:
         id: {type: string, minLength: 1}
         version: {type: integer, minimum: 1}
         status: {type: string, enum: [queued, ready, failed, imported]}
+        error_code: {type: integer, description: 脱敏业务错误码，过期为15003}
         courses:
           type: array
           items: {$ref: '#/components/schemas/DraftCourse'}
@@ -7169,6 +7203,8 @@ components:
         id: {type: string, minLength: 1}
         details: {$ref: '#/components/schemas/EventInput'}
         version: {type: integer, minimum: 1}
+        occurrence_date: {type: string, format: date, description: 原始实例日期，移动后仍用此值定位}
+        checked_until: {type: string, format: date, description: 本次写入已检查的实例日期截止，包含末次跨日尾部；无限重复最多366自然日}
       required:
         - id
         - details
@@ -7177,12 +7213,12 @@ components:
       type: object
       additionalProperties: false
       properties:
-        title: {type: string}
+        title: {type: string, minLength: 1, maxLength: 150}
         start: {type: string, format: date-time}
         end: {type: string, format: date-time}
         timezone: {type: string}
         repeat: {$ref: '#/components/schemas/Repeat'}
-        reminder_minutes: {type: integer, minimum: 0}
+        reminder_minutes: {type: integer, minimum: 0, maximum: 10080, description: 目前仅保存提醒配置，实际投递尚未接入}
         mute_care: {type: boolean}
         location: {type: string}
       required:
@@ -8022,3 +8058,33 @@ components:
         times:
           type: array
           items: {$ref: '#/components/schemas/DraftTime'}
+    InterestChoice:
+      type: object
+      additionalProperties: false
+      properties:
+        preset_ids:
+          type: array
+          items: {type: string, minLength: 1, maxLength: 64}
+          maxItems: 50
+        custom:
+          type: array
+          items: {type: string, minLength: 1, maxLength: 80}
+          maxItems: 50
+      required:
+        - preset_ids
+        - custom
+    GoalChoice:
+      type: object
+      additionalProperties: false
+      properties:
+        preset_ids:
+          type: array
+          items: {type: string, minLength: 1, maxLength: 64}
+          maxItems: 50
+        custom:
+          type: array
+          items: {type: string, minLength: 1, maxLength: 160}
+          maxItems: 50
+      required:
+        - preset_ids
+        - custom
