@@ -3888,24 +3888,22 @@ paths:
       tags:
         - API06 对话、生成与文件
       operationId: postFilesUpload
-      summary: 本地分支上传文件本体，直传COS跳过本步
-      security:
-        - {UserJWT: []}
+      summary: 使用prepare返回的会话绑定短期许可上传原始图片字节，当前仅local
+      security: []
+      parameters:
+        - name: file_id
+          in: query
+          required: true
+          schema: {type: string, format: uuid}
+        - name: upload_token
+          in: query
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 2048}
       requestBody:
         required: true
         content:
-          multipart/form-data:
-            schema:
-              type: object
-              additionalProperties: false
-              properties:
-                file_id: {type: string, minLength: 1}
-                file: {type: string, format: binary}
-              required:
-                - file_id
-                - file
-            encoding:
-              file: {contentType: image/*}
+          application/octet-stream:
+            schema: {type: string, format: binary}
       responses:
         '200':
           description: 成功
@@ -6511,6 +6509,36 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ServiceError'}
               example: {code: 90001, message: 请求字段无效, data: null, request_id: req_02}
+  /api/v1/files/{id}/content:
+    get:
+      tags: [API06 对话、生成与文件]
+      operationId: getFilesContent
+      summary: 使用短期会话许可读取私有图片本体
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: access_token
+          in: query
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 2048}
+      responses:
+        '200':
+          description: 私有图片二进制，许可5分钟且每次重验当前会话，禁止公共缓存
+          content:
+            image/png:
+              schema: {type: string, format: binary}
+            image/jpeg:
+              schema: {type: string, format: binary}
+            image/webp:
+              schema: {type: string, format: binary}
+        default:
+          description: 许可失效或本人资源不可用
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceError'}
 components:
   securitySchemes:
     UserJWT: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -7556,6 +7584,7 @@ components:
         message_id: {type: string, minLength: 1}
         state: {type: string, enum: [queued, running, completed, cancelled, failed]}
         last_event_id: {type: integer, minimum: 0}
+        error_code: {type: integer, description: 最终失败业务码，未接AI为20001}
         result: {$ref: '#/components/schemas/Message'}
       required:
         - id

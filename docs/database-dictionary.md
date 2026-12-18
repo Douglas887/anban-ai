@@ -4,7 +4,7 @@
 
 ## 当前实施映射
 
-API01–05共40张物理表，未落地的候选表不提前创建。API03增加health_sync_batches与authorization_cleanup_tasks，API05增加timetable_import_files与schedule_change_logs，共四张支撑表不计入原66张业务候选表。API04增加D04九表，API05增加D05八表及两支撑表，当前未安装真实健康读取、供应商映射或截图识别器。users等实体沿用UUID主键，roles用整数，user_roles为联合主键。user_profiles与user_settings以user_id为主键。预设目录使用稳定字符串代码。
+API01–06基础共48张物理表，未落地候选不提前创建。API03增加两张任务支撑表，API05增加两张引用/历史表，API06增加generation_events，共五张支撑表不计入原66张业务候选。第六迁移补D06七张尚未创建表，files共享表沿用。真实华为、截图识别和对话模型尚未安装。实体沿用UUID，roles整数，user_roles联合主键，资料/设置以user_id为主键，预设目录用稳定字符串。
 
 | 候选字段或约束 | 当前实施 |
 | --- | --- |
@@ -62,6 +62,22 @@ API05第五迁移增加十表；精确类型、可空性及索引见[Prisma模�
 | schedule_change_logs | UUID，user_id外键；资源、动作、前后版本及必要快照，与变更同事务；按user_id/created_at/id索引，仅内部历史，不提供跨用户读取 |
 
 同一用户users行锁覆盖课表与日程写入，权限校验先于幂等重放。未来日程拆分仅迁移可承载例外，重复删除不重复创建历史。导入草稿无写课程权限，确认时重验会话、文件及版本；替换只删除显式remove_ids且属于预览absent的课程。过期扫描只清任务副本和文件引用，不删除已确认课程或个人日程。
+
+API06第六迁移增加八表并扩展files。候选D06的BIGINT及通用字段不替代当前精确模型。
+
+| 实施表/字段 | 当前结构与一致性 |
+| --- | --- |
+| conversations | UUID；user_id及可空唯一main_owner_id外键；main占位=本人，topic为空；version、content_epoch、next_seq与软删除 |
+| messages | UUID、会话/父消息/任务外键；conversation_id/seq、request_key、parent_message_id/version_no、generation_task_id唯一；selected_parent_id可空唯一，同事务先解除旧选择；body为MEDIUMTEXT，blocks JSON，可清除正文并软删除 |
+| message_attachments | message_id/file_id联合主键，message_id/position唯一，两端真实外键；展示和生成均按position排序 |
+| message_actions | UUID，message_id外键，action_key唯一；payload/status/version/preview_id/有效期；本轮无生产预览执行器，确认503，拒绝清payload |
+| conversation_summaries | UUID，会话外键及会话/seq窗口唯一；表已建，自动摘要尚未接模型；源编辑/删除、选择变化时清失效摘要 |
+| ai_generation_tasks | UUID，会话及输入消息外键；输入version、content_epoch、发起session/auth_version、state、attempt、lease_until、finished_at/error_code、last_event_id；助手消息反向唯一关联 |
+| generation_events | task_id/seq联合主键及任务外键；kind/payload/expires_at，任务内递增且与消息/终态同事务，24小时后清；上游2000事件、载荷1MiB，SSE按序恢复 |
+| file_references | UUID、file_id外键；file_id/owner_type/owner_id/purpose唯一；多态owner由业务层核验，不作为任意资源访问权限 |
+| files.sha256 | 可空CHAR(64)，complete真实解码成功才保存；临时24小时，ready默认expires_at=NULL；私有本体不存数据库、不进Git，删除引用保护与pending_delete恢复 |
+
+生成租期超时不自动重放上游；SQL仍queued的失败投递才可补队。删除消息同时清正文、附件、摘要、事件和相关幂等快照，并取消同会话在途任务、提高代次。独立已确认业务保持。临时图片本体及任务夹具均在隔离环境验证。
 
 ## 每表共有字段
 

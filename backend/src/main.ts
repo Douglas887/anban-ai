@@ -12,17 +12,23 @@ import {HuaweiService} from './huawei/service';
 import {HuaweiOAuth,huaweiConfig} from './huawei/provider';
 import {HealthService} from './health/service';
 import {CalendarService} from './calendar/service';
+import {ChatService} from './chat/service';
+import {FileService} from './files/service';
+import {resolve} from 'node:path';
 async function main(){
  const c=config(process.env),infra=new Infrastructure(c.REDIS_URL);
  let huawei:HuaweiService|undefined;
  let calendar:CalendarService|undefined;
+ let chat:ChatService|undefined;
  try{
   await infra.ready();
   const auth=new AuthService(new MysqlStore(infra.db),c.JWT_SECRET);
   const health=new HealthService(infra.db,auth);
   huawei=new HuaweiService(infra.db,auth,infra.redis,new HuaweiOAuth(huaweiConfig(process.env)),undefined,(tx,input)=>health.purgeImported(tx,input));
   calendar=new CalendarService(infra.db,auth,infra.redis);
-  @Module({imports:[createModule(auth,new ProfileService(infra.db,auth,infra.redis),huawei,health,calendar),ScheduleModule.forRoot()],providers:[{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
+  const files=new FileService(infra.db,auth,{root:process.env.FILE_STORAGE_ROOT??resolve('.local/files'),secret:c.JWT_SECRET,baseUrl:process.env.PUBLIC_API_URL??'http://127.0.0.1:'+c.PORT+'/api/v1'});
+  chat=new ChatService(infra.db,auth,infra.redis,undefined,()=>new Date(),(actor,id)=>files.accessForActor(actor,id));
+  @Module({imports:[createModule(auth,new ProfileService(infra.db,auth,infra.redis),huawei,health,calendar,chat,files),ScheduleModule.forRoot()],providers:[{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
   class Root{}
   const app=await NestFactory.create(Root);
   configure(app);
@@ -36,6 +42,6 @@ async function main(){
    }catch{res.status(503).json({code:90008,message:'服务暂不可用',data:null,request_id:req.requestId});}
   });
   await app.listen(c.PORT,'127.0.0.1');
- }catch{try{await calendar?.onModuleDestroy();await huawei?.onModuleDestroy();}finally{await infra.close();}throw Error('Backend startup failed; verify MySQL, Redis and configuration');}
+ }catch{try{await chat?.onModuleDestroy();await calendar?.onModuleDestroy();await huawei?.onModuleDestroy();}finally{await infra.close();}throw Error('Backend startup failed; verify MySQL, Redis and configuration');}
 }
 main().catch(()=>{console.error('Backend startup failed; verify MySQL, Redis and configuration');process.exitCode=1;});

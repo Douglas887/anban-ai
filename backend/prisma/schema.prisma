@@ -34,6 +34,8 @@ model users {
  semesters semesters[]
  personal_events personal_events[]
  schedule_changes schedule_change_logs[]
+ conversations conversations[] @relation("conversation_owner")
+ main_conversation conversations? @relation("main_owner")
 }
 model roles {
  id Int @id @default(autoincrement())
@@ -167,6 +169,9 @@ model files {
  user users @relation(fields:[user_id],references:[id])
  profiles user_profiles[]
  timetable_import_files timetable_import_files[]
+ message_attachments message_attachments[]
+ references file_references[]
+ sha256 String? @db.Char(64)
  @@unique([storage,object_key])
  @@index([user_id,status])
 }
@@ -588,4 +593,128 @@ model schedule_change_logs {
  created_at DateTime @default(now()) @db.DateTime(3)
  user users @relation(fields:[user_id],references:[id])
  @@index([user_id,created_at,id])
+}
+
+model conversations {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ kind String @db.VarChar(16)
+ main_owner_id String? @unique @db.VarChar(36)
+ title String? @db.VarChar(128)
+ version Int @default(1)
+ content_epoch Int @default(1)
+ next_seq Int @default(1)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation("conversation_owner",fields:[user_id],references:[id])
+ main_owner users? @relation("main_owner",fields:[main_owner_id],references:[id])
+ messages messages[]
+ tasks ai_generation_tasks[]
+ summaries conversation_summaries[]
+ @@index([user_id,updated_at,id])
+}
+model messages {
+ id String @id @db.VarChar(36)
+ conversation_id String @db.VarChar(36)
+ seq Int
+ sender String @db.VarChar(16)
+ kind String @default("text") @db.VarChar(32)
+ body String? @db.MediumText
+ status String @db.VarChar(16)
+ request_key String @db.VarChar(64)
+ parent_message_id String? @db.VarChar(36)
+ version_no Int?
+ is_selected Boolean @default(false)
+ selected_parent_id String? @unique @db.VarChar(36)
+ generation_task_id String? @unique @db.VarChar(36)
+ blocks Json?
+ version Int @default(1)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ conversation conversations @relation(fields:[conversation_id],references:[id])
+ parent messages? @relation("answer_parent",fields:[parent_message_id],references:[id],onDelete:NoAction,onUpdate:NoAction)
+ answers messages[] @relation("answer_parent")
+ generation ai_generation_tasks? @relation("answer_generation",fields:[generation_task_id],references:[id],onDelete:NoAction,onUpdate:NoAction)
+ input_tasks ai_generation_tasks[] @relation("input_generation")
+ attachments message_attachments[]
+ actions message_actions[]
+ @@unique([conversation_id,seq])
+ @@unique([conversation_id,request_key])
+ @@unique([parent_message_id,version_no])
+}
+model message_attachments {
+ message_id String @db.VarChar(36)
+ file_id String @db.VarChar(36)
+ position Int
+ message messages @relation(fields:[message_id],references:[id])
+ file files @relation(fields:[file_id],references:[id])
+ @@id([message_id,file_id])
+ @@unique([message_id,position])
+ @@index([file_id])
+}
+model message_actions {
+ id String @id @db.VarChar(36)
+ message_id String @db.VarChar(36)
+ kind String @db.VarChar(32)
+ payload Json
+ status String @default("pending") @db.VarChar(16)
+ expires_at DateTime? @db.DateTime(3)
+ executed_at DateTime? @db.DateTime(3)
+ action_key String @unique @db.VarChar(64)
+ version Int @default(1)
+ preview_id String? @db.VarChar(64)
+ message messages @relation(fields:[message_id],references:[id])
+ @@index([message_id,status])
+}
+model conversation_summaries {
+ id String @id @db.VarChar(36)
+ conversation_id String @db.VarChar(36)
+ from_seq Int
+ to_seq Int
+ summary String @db.Text
+ conversation conversations @relation(fields:[conversation_id],references:[id])
+ @@unique([conversation_id,from_seq,to_seq])
+}
+model ai_generation_tasks {
+ id String @id @db.VarChar(36)
+ conversation_id String @db.VarChar(36)
+ input_message_id String @db.VarChar(36)
+ input_version Int
+ conversation_epoch Int
+ requested_session_id String @db.VarChar(36)
+ requested_auth_version Int
+ state String @default("queued") @db.VarChar(20)
+ attempt Int @default(0)
+ last_event_id Int @default(0)
+ lease_until DateTime? @db.DateTime(3)
+ finished_at DateTime? @db.DateTime(3)
+ error_code Int?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ conversation conversations @relation(fields:[conversation_id],references:[id])
+ input messages @relation("input_generation",fields:[input_message_id],references:[id],onDelete:NoAction,onUpdate:NoAction)
+ result messages? @relation("answer_generation")
+ events generation_events[]
+ @@index([conversation_id,state,created_at,id])
+}
+model generation_events {
+ task_id String @db.VarChar(36)
+ seq Int
+ kind String @db.VarChar(20)
+ payload Json
+ expires_at DateTime @db.DateTime(3)
+ task ai_generation_tasks @relation(fields:[task_id],references:[id])
+ @@id([task_id,seq])
+ @@index([expires_at])
+}
+model file_references {
+ id String @id @db.VarChar(36)
+ file_id String @db.VarChar(36)
+ owner_type String @db.VarChar(32)
+ owner_id String @db.VarChar(36)
+ purpose String @db.VarChar(32)
+ file files @relation(fields:[file_id],references:[id])
+ @@unique([file_id,owner_type,owner_id,purpose])
+ @@index([owner_type,owner_id])
 }

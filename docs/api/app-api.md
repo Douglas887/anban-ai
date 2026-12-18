@@ -140,6 +140,20 @@ Import.version为识别时base_version；确认须当前版本相同。草稿新
 
 ## API06 对话、生成与文件
 
+现有23个入口和受控文件本体读取基础已实施。列出对话时建立唯一main，main可清空但不可删/改名；主题最多100个、标题1–128字。消息分页按seq倒序，默认20、上限100；游标必须同一本人会话。用户文字最多16000字，附件只接受本人ready且purpose=chat的JPEG/PNG/WebP，最多10张/40MiB。所有写入UUID幂等，先锁本人、核验当前会话再修改；版本冲突409/15005。
+
+POST受理创建用户消息、助手版本和持久任务，202只表示受理。生产ChatProvider未安装，任务最终failed/20001，不捏造回答；详情error_code说明失败。每会话串行，queue等待，interrupt取消既有在途任务，最多20个本人在途任务。Worker生成前后核对发起会话、源版本及会话内容代次。上游已运行不自动重试，进程中断或超时保留有效片段并失败，由本人重新生成；仅未运行的队列投递可恢复。
+
+回答最多64000字/64块、2000上游事件、1MiB重放载荷。每次生成保留独立回答version_no，完成后唯一选中；重生成失败不替换旧答案，重选只影响后续上下文。上下文按原提问顺序配对当前选中回答，不按后来生成的回答时间错排。只可编辑最近本人提问；源变化使旧答案和待执行卡失效。清空/删除清除正文、附件、摘要、事件和幂等正文副本，独立已确认业务保持。删除上下文时取消同会话在途生成，阻止旧上下文迟到复现。
+
+SSE使用SQL持久generation_events，事件与消息/任务同事务，24小时重放窗口；Last-Event-ID只恢复，不启动新任务。过期旧游标410/15003，任务详情仍可读取最终结果。断线不等于取消；取消保留有效片段并标interrupted。每次读取重验当前用户会话，慢客户端逐条等待drain，10秒仍无法排空关闭连接，可之后续传。
+
+当前仅校验text及受限suggested_actions（view_timetable/view_health/edit_profile）。工具预览、健康依据、活动落库和记忆/反馈能力未接入时，相关块降级为固定文本，不给模型伪造action_id/recommendation_id的机会。message-actions拒绝能保存，确认尚无API12执行器，明确503/20001且不改业务或卡片状态；不能描述成已支持AI操作日程、记忆或偏好。
+
+文件当前仅local模式，COS适配未接入。prepare得到15分钟、会话绑定的二进制上传URL；按返回headers用POST上传原始字节，无须另传JWT，不能改签名或file_id。complete才真实检查字节数、解码格式、最多40M像素及非动画JPEG/PNG/WebP，单张10MiB，不能只信Content-Type。未完成对象24小时过期；ready默认无过期，不因临时上传许可失效删除聊天附件。keep_original为保留偏好，自动归档/压缩策略尚未启用。
+
+GET access返回5分钟受控本体URL，`GET /api/v1/files/{id}/content?access_token=...`返回图片二进制；每次校验当前会话，退出/换设备失效。不公开静态目录。删除先检查头像、消息、课表导入和通用引用，仍引用时409；先标pending_delete，物理失败可恢复扫描，不返回读取已删本体。上传未提交的暂存文件和过期无引用对象按批恢复清理。测试目录、对象及SQL夹具均独立临时创建，不提交真实图片。
+
 | 方法与路径 | 输入 | 返回 data | 行为与约束 |
 | --- | --- | --- | --- |
 | `GET /api/v1/conversations` | 查询 `cursor?:ID, limit?:positiveInt` | 200 `Cursor<Topic>` | 返回主陪伴会话与本人主题 |
@@ -164,6 +178,7 @@ Import.version为识别时base_version；确认须当前版本相同。草稿新
 | `POST /api/v1/files/complete` | 幂等 · `file_id:ID` | 200 `File` | 复核归属、实存大小、类型和用途，成功后才可引用 |
 | `GET /api/v1/files/{id}` | 无 | 200 `File` | 查询文件元数据 |
 | `GET /api/v1/files/{id}/access` | 无 | 200 `Access` | 返回短期受控访问URL |
+| `GET /api/v1/files/{id}/content` | 查询 `access_token:string`，由access返回 | 200 图片二进制 | 绑定本人当前会话的短期许可，不能当作公共静态链接 |
 | `DELETE /api/v1/files/{id}` | 幂等 · 无 | 200 `Ack` | 存在其他业务引用时拒绝直接删除 |
 
 ## API07 记忆与画像

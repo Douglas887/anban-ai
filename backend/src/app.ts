@@ -12,6 +12,10 @@ import {HealthService} from './health/service';
 import {HealthController} from './health/controller';
 import {CalendarService} from './calendar/service';
 import {CalendarController} from './calendar/controller';
+import {ChatService} from './chat/service';
+import {ChatController} from './chat/controller';
+import {FileService} from './files/service';
+import {FileController,configureFileRoutes} from './files/controller';
 const username=z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{3,31}$/).refine(s=>!['admin','administrator','system','anban','root'].includes(s.toLowerCase()));
 const password=z.string().min(8).max(128);
 const login=z.object({username,password,device_id:z.string().min(1).max(128),device_name:z.string().min(1).max(80)}).strict();
@@ -41,12 +45,13 @@ import { map } from 'rxjs';
 export function configure(app:INestApplication){
  app.setGlobalPrefix('api/v1');
  app.use((req:any,res:any,next:any)=>{req.requestId=randomUUID();res.setHeader('X-Request-ID',req.requestId);res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');next();});
+ configureFileRoutes(app);
  app.useGlobalFilters(new Errors());
  app.useGlobalInterceptors({intercept:(context,next)=>next.handle().pipe(map(data=>({code:0,message:'success',data,request_id:context.switchToHttp().getRequest().requestId})))});
  app.enableShutdownHooks();
 }
-export function createModule(service:AuthService,profiles?:ProfileService,huawei?:HuaweiService,health?:HealthService,calendar?:CalendarService){
- @Module({controllers:[AuthController,...(profiles?[ProfileController]:[]),...(huawei?[HuaweiController]:[]),...(health?[HealthController]:[]),...(calendar?[CalendarController]:[])],providers:[{provide:AuthService,useValue:service},...(profiles?[{provide:ProfileService,useValue:profiles}]:[]),...(huawei?[{provide:HuaweiService,useValue:huawei}]:[]),...(health?[{provide:HealthService,useValue:health}]:[]),...(calendar?[{provide:CalendarService,useValue:calendar}]:[])]})
+export function createModule(service:AuthService,profiles?:ProfileService,huawei?:HuaweiService,health?:HealthService,calendar?:CalendarService,chat?:ChatService,files?:FileService){
+ @Module({controllers:[AuthController,...(profiles?[ProfileController]:[]),...(huawei?[HuaweiController]:[]),...(health?[HealthController]:[]),...(calendar?[CalendarController]:[]),...(chat?[ChatController]:[]),...(files?[FileController]:[])],providers:[{provide:AuthService,useValue:service},...(profiles?[{provide:ProfileService,useValue:profiles}]:[]),...(huawei?[{provide:HuaweiService,useValue:huawei}]:[]),...(health?[{provide:HealthService,useValue:health}]:[]),...(calendar?[{provide:CalendarService,useValue:calendar}]:[]),...(chat?[{provide:ChatService,useValue:chat}]:[]),...(files?[{provide:FileService,useValue:files}]:[])]})
  class AppModule{}
  return AppModule;
 }

@@ -2,7 +2,7 @@
 
 [数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。所有图均表示拟议关系。
 
-API01–05已建40张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前API03–05结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用与日程变更记录共四表用于恢复及一致性，尚无真实华为健康读取、明细写入器或截图识别器。
+API01–06基础已建48张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用、日程变更记录和生成流事件共五表用于恢复及一致性，真实华为、识别器、生产AI与COS仍未接入。
 
 ```mermaid
 erDiagram
@@ -47,6 +47,25 @@ erDiagram
     timetable_import_tasks ||--o{ timetable_import_files : task_id
     files ||--o{ timetable_import_files : file_id
     users ||--o{ schedule_change_logs : user_id
+```
+
+当前D06物理关系如下。messages与任务的输入/回答循环外键在建表后追加；selected_parent_id是服务端核验同提问的唯一选择占位，不冒充另一个用户授权。
+
+```mermaid
+erDiagram
+    users ||--o{ conversations : user_id
+    users ||--o| conversations : main_owner_id
+    conversations ||--o{ messages : conversation_id
+    messages o|--o{ messages : parent_message_id
+    conversations ||--o{ ai_generation_tasks : conversation_id
+    messages ||--o{ ai_generation_tasks : input_message_id
+    ai_generation_tasks o|--o| messages : generation_task_id
+    ai_generation_tasks ||--o{ generation_events : task_id
+    messages ||--o{ message_attachments : message_id
+    files ||--o{ message_attachments : file_id
+    messages ||--o{ message_actions : message_id
+    conversations ||--o{ conversation_summaries : conversation_id
+    files ||--o{ file_references : file_id
 ```
 
 ## 跨域总览
