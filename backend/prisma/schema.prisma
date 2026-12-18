@@ -12,10 +12,14 @@ model users {
  password_hash String @db.VarChar(255)
  status String @default("active") @db.VarChar(16)
  auth_version Int @default(0)
+ memory_version Int @default(0)
+ memory_forget_before DateTime? @db.DateTime(3)
  onboarding_status String @default("pending") @db.VarChar(16)
  onboarding_step String? @db.VarChar(40)
  created_at DateTime @default(now()) @db.DateTime(3)
  updated_at DateTime @updatedAt @db.DateTime(3)
+ memories user_memories[]
+ memory_candidates memory_candidates[]
  devices user_devices[]
  sessions user_sessions[]
  roles user_roles[]
@@ -615,6 +619,7 @@ model conversations {
  @@index([user_id,updated_at,id])
 }
 model messages {
+ memory_candidates memory_candidates[]
  id String @id @db.VarChar(36)
  conversation_id String @db.VarChar(36)
  seq Int
@@ -684,6 +689,8 @@ model ai_generation_tasks {
  input_version Int
  conversation_epoch Int
  requested_session_id String @db.VarChar(36)
+ memory_version Int?
+ memory_valid_until DateTime? @db.DateTime(3)
  requested_auth_version Int
  state String @default("queued") @db.VarChar(20)
  attempt Int @default(0)
@@ -717,4 +724,61 @@ model file_references {
  file files @relation(fields:[file_id],references:[id])
  @@unique([file_id,owner_type,owner_id,purpose])
  @@index([owner_type,owner_id])
+}
+
+model user_memories {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ category String @db.VarChar(40)
+ content String? @db.Text
+ source String @db.VarChar(16)
+ confirmed_at DateTime @db.DateTime(3)
+ valid_until DateTime? @db.DateTime(3)
+ status String @default("active") @db.VarChar(20)
+ version Int @default(1)
+ deleted_at DateTime? @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ targets memory_candidates[] @relation("memory_target")
+ confirmations memory_candidates[] @relation("memory_confirmed")
+ logs memory_change_logs[]
+ @@index([user_id,status,valid_until])
+}
+model memory_candidates {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ source_message_id String @db.VarChar(36)
+ source_version Int
+ requested_session_id String @db.VarChar(36)
+ requested_auth_version Int
+ proposal_key String @db.VarChar(36)
+ request_digest String @db.Char(64)
+ proposed_category String? @db.VarChar(40)
+ proposed_text String? @db.Text
+ proposed_until DateTime? @db.DateTime(3)
+ expires_at DateTime @db.DateTime(3)
+ target_id String? @db.VarChar(36)
+ target_version Int?
+ confirmed_memory_id String? @db.VarChar(36)
+ status String @default("pending") @db.VarChar(20)
+ conflict_status String? @db.VarChar(24)
+ decided_at DateTime? @db.DateTime(3)
+ version Int @default(1)
+ user users @relation(fields:[user_id],references:[id])
+ message messages @relation(fields:[source_message_id],references:[id])
+ target user_memories? @relation("memory_target",fields:[target_id],references:[id])
+ confirmed user_memories? @relation("memory_confirmed",fields:[confirmed_memory_id],references:[id])
+ logs memory_change_logs[]
+ @@unique([user_id,proposal_key])
+ @@index([user_id,status])
+}
+model memory_change_logs {
+ id String @id @db.VarChar(36)
+ memory_id String @db.VarChar(36)
+ candidate_id String? @db.VarChar(36)
+ version Int
+ operation String @db.VarChar(24)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ memory user_memories @relation(fields:[memory_id],references:[id])
+ candidate memory_candidates? @relation(fields:[candidate_id],references:[id])
+ @@unique([memory_id,version])
 }

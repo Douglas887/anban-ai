@@ -2,7 +2,7 @@
 
 [数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。所有图均表示拟议关系。
 
-API01–06基础已建48张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用、日程变更记录和生成流事件共五表用于恢复及一致性，真实华为、识别器、生产AI与COS仍未接入。
+API01–07基础已建51张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用、日程变更记录和生成流事件共五表用于恢复及一致性，真实华为、识别器、生产AI与COS仍未接入。
 
 ```mermaid
 erDiagram
@@ -69,6 +69,19 @@ erDiagram
 ```
 
 ## 跨域总览
+
+API07的记忆关联如下；生成快照通过用户记忆版本与有效期守卫，不依赖模型自行声明权限。候选提议与确认记忆分别保存，变更历史不复制正文。
+
+```mermaid
+erDiagram
+    users ||--o{ user_memories : user_id
+    users ||--o{ memory_candidates : user_id
+    messages o|--o{ memory_candidates : source_message_id
+    user_memories o|--o{ memory_candidates : target_id
+    user_memories o|--o{ memory_candidates : confirmed_memory_id
+    user_memories ||--o{ memory_change_logs : memory_id
+    memory_candidates o|--o{ memory_change_logs : candidate_id
+```
 
 箭头表示数据流或依赖。分域 ER 图只展开本域主键、外键和直接关联。连线标注子表字段，另一端的单线或分叉表示最多一行或多行，圆圈表示允许缺失。跨域表在所属章节展开。多态文件引用的业务目标由服务端校验，不绘制成物理外键。
 

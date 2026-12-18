@@ -1,3 +1,4 @@
+import {MemoryService} from '../memory/service';
 import {Prisma,PrismaClient} from '@prisma/client';
 import Redis from 'ioredis';
 import {randomUUID} from 'node:crypto';
@@ -14,7 +15,7 @@ const terminalStates=['completed','failed','cancelled'];
 export class ChatService{
  readonly access:ChatAccess;
  readonly runner:GenerationRunner;
- constructor(readonly db:PrismaClient,auth:AuthService,readonly redis:Redis,provider?:ChatProvider,readonly clock=()=>new Date(),readonly imageAccess?:(actor:Actor,id:string)=>Promise<{url:string;expires_at:string}>){this.access=new ChatAccess(db,auth);this.runner=new GenerationRunner(this,provider);}
+ constructor(readonly db:PrismaClient,auth:AuthService,readonly redis:Redis,provider?:ChatProvider,readonly clock=()=>new Date(),readonly imageAccess?:(actor:Actor,id:string)=>Promise<{url:string;expires_at:string}>,readonly memory?:MemoryService){this.access=new ChatAccess(db,auth);this.runner=new GenerationRunner(this,provider);}
  async list(token:string,q:{cursor?:string;limit:number}){
   const actor=await this.access.auth.authorize(token);await this.access.user(actor.id,async tx=>{
    await tx.conversations.upsert({where:{main_owner_id:actor.id},create:{id:randomUUID(),user_id:actor.id,main_owner_id:actor.id,kind:'main'},update:{}});
@@ -35,6 +36,7 @@ export class ChatService{
  async rawTask(tx:Tx,user:string,id:string){const task=await tx.ai_generation_tasks.findFirst({where:{id,conversation:{user_id:user,deleted_at:null},input:{deleted_at:null}},include:{conversation:true,input:true,result:{include:{attachments:true}}}});if(!task||task.input.version!==task.input_version||!task.result||task.result.deleted_at)return missing();return task;}
  async verifyTask(tx:Tx,user:string,task:Awaited<ReturnType<ChatService['rawTask']>>){
   await this.access.verify(tx,{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id});
+  if(this.memory&&task.memory_version!==null)await this.memory.verifyGeneration(tx,user,task.memory_version,task.memory_valid_until);
   if(task.conversation.content_epoch!==task.conversation_epoch||task.input.version!==task.input_version||task.input.deleted_at||task.conversation.deleted_at)return changed();
  }
  async taskView(tx:Tx,user:string,id:string){const t=await this.rawTask(tx,user,id);return {id:t.id,message_id:t.input_message_id,state:t.state,last_event_id:t.last_event_id,...(t.error_code?{error_code:t.error_code}:{}),...(t.result?{result:this.messageView(t.result)}:{})};}
@@ -94,6 +96,7 @@ export class ChatService{
   for(const task of tasks)await this.finish(tx,user,task.id,'cancelled');
  }
  private async erase(tx:Tx,user:string,conversation:string,ids?:string[]){
+  await this.memory?.invalidateMessages(tx,user,conversation,ids);
   const where={conversation_id:conversation,...(ids?{id:{in:ids}}:{})};
   await tx.message_attachments.deleteMany({where:{message:where}});
   await tx.message_actions.updateMany({where:{message:where},data:{status:'invalid',payload:json({}),version:{increment:1}}});

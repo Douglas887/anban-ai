@@ -1,6 +1,6 @@
 # 安伴数据库总体设计 · 团队评审稿
 
-本轮按[API00–API12契约](api/README.md)修订，共66张业务候选表；API03补同步批次/清理任务，API05补导入文件引用/日程变更记录，API06补流事件，共五张持久支撑表。当前48张物理表覆盖API01–06基础，第六迁移补D06七张未创建候选及generation_events，files共享表沿用并补sha256。均只在随机临时MySQL库验证，未应用到项目实际数据库。与[字段字典](database-dictionary.md)、[关系图](database-er.md)配套阅读；精确结构见[Prisma模型](../backend/prisma/schema.prisma)，验证边界见[运行说明](../backend/README.md)。真实华为读取、生产AI与COS仍未接入。
+本轮按[API00–API12契约](api/README.md)修订，共66张业务候选表及五张持久支撑表。当前51张物理表覆盖API01–07基础，第七迁移追加D07三表及用户/生成任务记忆守卫，前六迁移保持。均只在随机临时MySQL库验证，未应用到项目实际数据库。与[字段字典](database-dictionary.md)、[关系图](database-er.md)配套阅读；精确结构见[Prisma模型](../backend/prisma/schema.prisma)，验证边界见[运行说明](../backend/README.md)。真实华为读取、生产AI与COS仍未接入。
 
 ## 数据归属
 

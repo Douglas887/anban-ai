@@ -7713,9 +7713,9 @@ components:
       type: object
       additionalProperties: false
       properties:
-        category: {type: string}
-        content: {type: string}
-        valid_until: {type: string, format: date-time}
+        category: {type: string, minLength: 1, maxLength: 40}
+        content: {type: string, minLength: 1, maxLength: 2000}
+        valid_until: {type: string, format: date-time, description: 填写须在未来；完整entry省略此字段代表长期}
       required:
         - category
         - content
@@ -7784,7 +7784,7 @@ components:
       properties:
         choice: {type: string, enum: [replace, merge, keep, defer]}
         version: {type: integer, minimum: 1}
-        merged_content: {type: string}
+        merged_content: {type: string, minLength: 1, maxLength: 2000}
       required:
         - choice
         - version

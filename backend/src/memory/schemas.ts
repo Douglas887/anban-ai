@@ -1,0 +1,10 @@
+import {z} from 'zod';
+export const versionSchema=z.object({version:z.number().int().positive().max(2147483646)}).strict();
+export const entrySchema=z.object({category:z.string().trim().min(1).max(40),content:z.string().trim().min(1).max(2000),valid_until:z.iso.datetime({offset:true}).optional()}).strict();
+export const pageSchema=z.object({page:z.coerce.number().int().positive().max(10000).default(1),page_size:z.coerce.number().int().positive().max(100).default(20)}).strict();
+export const confirmSchema=versionSchema.extend({entry:entrySchema.optional()});
+export const updateSchema=versionSchema.extend({entry:entrySchema});
+export const resolutionSchema=versionSchema.extend({choice:z.enum(['replace','merge','keep','defer']),merged_content:z.string().trim().min(1).max(2000).optional()}).refine(v=>v.choice!=='merge'||v.merged_content!==undefined);
+export const proposalSchema=z.object({proposal_key:z.uuid(),source_version:z.number().int().positive(),entry:entrySchema,target_id:z.uuid().optional(),target_version:z.number().int().positive().optional()}).strict().refine(v=>(v.target_id===undefined)===(v.target_version===undefined));
+export type Entry=z.infer<typeof entrySchema>;
+export type Page=z.infer<typeof pageSchema>;

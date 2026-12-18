@@ -1,10 +1,11 @@
+import {MemoryView} from '../memory/service';
 import {Queue,Worker,Job,DelayedError} from 'bullmq';
 import {randomUUID} from 'node:crypto';
 import {ApiError} from '../auth/store';
 import {ChatService} from './service';
 import {applyEvent,emptyOutput,Block,outputText} from './protocol';
 import {json} from './access';
-export type ChatContext={task_id:string;now:string;timezone:string;history:{role:string;text:string}[];input:{role:'user';text:string};images?:{url:string;expires_at:string}[]};
+export type ChatContext={memories?:MemoryView[];task_id:string;now:string;timezone:string;history:{role:string;text:string}[];input:{role:'user';text:string};images?:{url:string;expires_at:string}[]};
 export interface ChatProvider{images?:boolean;generate(context:ChatContext,signal:AbortSignal):AsyncIterable<unknown>;}
 export class GenerationRunner{
  readonly queue:Queue;private worker:Worker;private closing=false;private active=new Map<string,AbortController>();private shutdown?:Promise<void>;
@@ -24,27 +25,29 @@ export class GenerationRunner{
  }
  async process(id:string,job?:Job,lockToken?:string){
   const db=this.chat.db,initial=await db.ai_generation_tasks.findUnique({where:{id},include:{conversation:true}});if(!initial||initial.state!=='queued')return;
-  const user=initial.conversation.user_id;let attempt=0;const controller=new AbortController();let heartbeat:ReturnType<typeof setInterval>|undefined;
+  const user=initial.conversation.user_id;let attempt=0;const controller=new AbortController();let heartbeat:ReturnType<typeof setInterval>|undefined;let heartbeatError:unknown;
   try{
    const claim=await this.chat.access.user(user,async tx=>{
     const task=await this.chat.rawTask(tx,user,id);if(task.state!=='queued')return;
     const earlier=await tx.ai_generation_tasks.findFirst({where:{conversation_id:task.conversation_id,state:{in:['queued','running']}},orderBy:{result:{seq:'asc'}}});
     if(earlier?.id!==id)return;
     await this.chat.verifyTask(tx,user,task);
-    const next=task.attempt+1;await tx.ai_generation_tasks.update({where:{id},data:{state:'running',attempt:next,lease_until:new Date(Date.now()+130000)}});
+    const memory=await this.chat.memory?.snapshot(tx,user);
+    const memoryUser=memory?await tx.users.findUniqueOrThrow({where:{id:user}}):undefined;
+    const next=task.attempt+1;await tx.ai_generation_tasks.update({where:{id},data:{...(memory?{memory_version:memory.version,memory_valid_until:memory.valid_until}:{}),state:'running',attempt:next,lease_until:new Date(Date.now()+130000)}});
     await this.chat.emit(tx,id,'start',{generation_id:id});
-    const prompts=await tx.messages.findMany({where:{conversation_id:task.conversation_id,deleted_at:null,sender:'user',seq:{lt:task.input.seq}},orderBy:{seq:'desc'},take:15});
-    const answers=await tx.messages.findMany({where:{parent_message_id:{in:prompts.map(p=>p.id)},is_selected:true,status:'completed',deleted_at:null}});
-    const history=prompts.reverse().flatMap(p=>{const answer=answers.find(a=>a.parent_message_id===p.id);return [{role:'user',text:p.body??''},...(answer?[{role:'assistant',text:answer.body??''}]:[])];});
+    const prompts=await tx.messages.findMany({where:{conversation_id:task.conversation_id,deleted_at:null,...(memoryUser?.memory_forget_before?{created_at:{gt:memoryUser.memory_forget_before}}:{}),sender:'user',seq:{lt:task.input.seq}},orderBy:{seq:'desc'},take:15});
+    const answers=await tx.messages.findMany({where:{parent_message_id:{in:prompts.map(p=>p.id)},is_selected:true,status:'completed',deleted_at:null},include:{generation:true}});
+    const history=prompts.reverse().flatMap(p=>{const answer=answers.find(a=>a.parent_message_id===p.id&&(!memory||a.generation?.memory_version===memory.version));return [{role:'user',text:p.body??''},...(answer?[{role:'assistant',text:answer.body??''}]:[])];});
     const attachments=await tx.message_attachments.findMany({where:{message_id:task.input.id},orderBy:{position:'asc'}});await this.chat.attachments(tx,user,attachments.map(a=>a.file_id));
     const settings=await tx.user_settings.findUnique({where:{user_id:user}});
-    return {attempt:next,actor:{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id},fileIds:attachments.map(a=>a.file_id),context:{task_id:id,now:this.chat.clock().toISOString(),timezone:settings?.timezone??'Asia/Shanghai',history,input:{role:'user' as const,text:task.input.body??''}}};
+    return {attempt:next,actor:{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id},fileIds:attachments.map(a=>a.file_id),context:{...(memory?{memories:memory.memories}:{}),task_id:id,now:this.chat.clock().toISOString(),timezone:settings?.timezone??'Asia/Shanghai',history,input:{role:'user' as const,text:task.input.body??''}}};
    });
    if(!claim){if(job&&lockToken){await job.moveToDelayed(Date.now()+100,lockToken);throw new DelayedError();}return;}attempt=claim.attempt;this.active.set(id,controller);
    let checking=false;heartbeat=setInterval(()=>{if(checking)return;checking=true;void this.chat.access.user(user,async tx=>{
     const task=await this.chat.rawTask(tx,user,id);if(task.state!=='running'||task.attempt!==attempt){controller.abort();return;}
     await this.chat.verifyTask(tx,user,task);
-   }).catch(()=>controller.abort()).finally(()=>checking=false);},1000);heartbeat.unref();
+   }).catch(error=>{heartbeatError=error;controller.abort();}).finally(()=>checking=false);},1000);heartbeat.unref();
    if(!this.provider)throw new ApiError(503,20001,'AI服务尚未接入');
    if(claim.fileIds.length){if(!this.provider.images||!this.chat.imageAccess)throw new ApiError(503,20001,'图片理解能力尚未接入');Object.assign(claim.context,{images:await Promise.all(claim.fileIds.map(id=>this.chat.imageAccess!(claim.actor,id)))});}
    const iterator=this.provider.generate(claim.context,controller.signal)[Symbol.asyncIterator](),output=emptyOutput(),deadline=Date.now()+120000;let done=false;
@@ -60,7 +63,7 @@ export class GenerationRunner{
    }
   }catch(error){
    if(error instanceof DelayedError)throw error;
-   const code=error instanceof ApiError?error.code:20001;
+   const failure=heartbeatError??error;const code=failure instanceof ApiError?failure.code:20001;
    await this.chat.access.user(user,async tx=>{const task=await tx.ai_generation_tasks.findUnique({where:{id}});if(!task||!['queued','running'].includes(task.state)||attempt&&task.attempt!==attempt)return;await this.chat.finish(tx,user,id,'failed',code);}).catch(()=>{});
   }finally{
    if(heartbeat)clearInterval(heartbeat);controller.abort();this.active.delete(id);
