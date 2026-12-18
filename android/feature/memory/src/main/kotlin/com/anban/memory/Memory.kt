@@ -1,0 +1,154 @@
+package com.anban.memory
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.graphics.*
+import com.anban.data.*
+import com.anban.designsystem.*
+import com.anban.model.*
+import com.anban.network.*
+import com.anban.network.Op.*
+import java.time.OffsetDateTime
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+
+@Composable
+fun Memory(vm: ClientModel, go: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    fun entry(content: String, short: Boolean, category: String = "interest"): Obj {
+        val data = obj("content" to content, "category" to category)
+        return if (short) data.with("valid_until" to OffsetDateTime.now().plusDays(7)) else data
+    }
+    Page("记忆管理", "由你决定哪些偏好可以带到下一次对话。") {
+        MenuRow(Icons.Outlined.Forum, "回到陪伴", "试试下一次推荐") { go("chat") }
+        Heading("等待确认")
+        Load(vm, getMemoriesCandidates) { list ->
+            if (list.rows().isEmpty()) Panel { EmptyLine(Icons.Outlined.DoneAll, "没有待确认的提议") }
+            list.rows().forEach { c ->
+                key(c.id, c.num("version")) {
+                    val proposal = c.child("proposed")
+                    var edited by remember { mutableStateOf(proposal.str("content")) }
+                    var short by remember { mutableStateOf(proposal.containsKey("valid_until")) }
+                    Panel(sage) {
+                        Field("建议记住", edited) { edited = it }
+                        Toggle("仅保留 7 天", short) { short = it }
+                        Primary(if (short) "确认保存 7 天" else "确认长期保存", edited.isNotBlank()) {
+                            vm.run {
+                                send(
+                                    postMemoriesCandidatesIdConfirm,
+                                    c.id,
+                                    obj(
+                                        "entry" to entry(edited, short, proposal.str("category")),
+                                        "version" to c.num("version"),
+                                    ),
+                                )
+                            }
+                        }
+                        Link("不保存") {
+                            vm.run {
+                                send(
+                                    postMemoriesCandidatesIdReject,
+                                    c.id,
+                                    obj("version" to c.num("version")),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Load(vm, getMemoriesConflicts) { list ->
+            list.rows().forEach { c ->
+                Panel(honey) {
+                    Heading("记忆冲突")
+                    Text(c.child("existing").str("content"))
+                    Text(c.child("candidate").child("proposed").str("content"))
+                    var merged by remember(c.id) { mutableStateOf("") }
+                    Field("合并后的内容", merged) { merged = it }
+                    mapOf("replace" to "替换", "merge" to "合并", "keep" to "保留原文", "defer" to "暂缓")
+                        .forEach { (choice, label) ->
+                            Confirm(label, "按此选择处理冲突？", choice != "merge" || merged.isNotBlank()) {
+                                vm.run {
+                                    val body =
+                                        obj("version" to c.num("version"), "choice" to choice)
+                                    send(
+                                        postMemoriesConflictsIdResolve,
+                                        c.id,
+                                        if (choice == "merge") body.with("merged_content" to merged)
+                                        else body,
+                                    )
+                                }
+                            }
+                        }
+                }
+            }
+        }
+        Heading("已经记住")
+        Load(vm, getMemories) { list ->
+            if (list.rows().isEmpty())
+                Panel { EmptyLine(Icons.Outlined.BookmarkBorder, "还没有保存偏好", "可以在下方添加，或从对话中逐条确认。") }
+            list.rows().forEach { m ->
+                Panel {
+                    var details by remember(m) { mutableStateOf(false) }
+                    Link("查看来源与期限") { details = !details }
+                    if (details)
+                        Load(vm, getMemoriesId, m.id) { r ->
+                            Hint(
+                                r.obj().str("source") +
+                                    " · " +
+                                    r.obj().str("valid_until").ifBlank { "长期" }
+                            )
+                        }
+                    var edit by remember(m) { mutableStateOf(m.str("content")) }
+                    Field("偏好", edit) { edit = it }
+                    Hint(
+                        m.str("source") +
+                            " · " +
+                            m.str("confirmed_at").take(10) +
+                            " · " +
+                            m.str("valid_until").take(10).ifEmpty { "长期" }
+                    )
+                    Confirm("保存修改", edit, edit.isNotBlank() && edit != m.str("content")) {
+                        vm.run {
+                            val data = entry(edit, false, m.str("category"))
+                            send(
+                                patchMemoriesId,
+                                m.id,
+                                obj(
+                                    "version" to m.num("version"),
+                                    "entry" to
+                                        if (m.containsKey("valid_until"))
+                                            data.with("valid_until" to m.str("valid_until"))
+                                        else data,
+                                ),
+                            )
+                        }
+                    }
+                    Confirm("删除记忆", "后续推荐将不再使用这条记忆。") {
+                        vm.run {
+                            send(
+                                deleteMemoriesId,
+                                m.id,
+                                query = mapOf("version" to m.str("version")),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Panel(sage) {
+            Field("主动添加偏好", text) { text = it }
+            Confirm("长期保存", text, text.isNotBlank()) {
+                vm.run {
+                    send(postMemories, body = entry(text, false))
+                    text = ""
+                }
+            }
+        }
+    }
+}
