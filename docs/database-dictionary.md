@@ -4,7 +4,7 @@
 
 ## 当前实施映射
 
-API01–04共30张物理表，未落地的候选表不提前创建。API03在原业务候选模型之外增加两张持久支撑表health_sync_batches与authorization_cleanup_tasks；原66张业务候选表的数量不包含它们。API04按D04候选结构增加九表，当前未安装真实健康读取或供应商映射。users等实体沿用UUID主键，roles用整数，user_roles为联合主键。user_profiles与user_settings以user_id为主键。预设目录使用稳定字符串代码。
+API01–05共40张物理表，未落地的候选表不提前创建。API03增加health_sync_batches与authorization_cleanup_tasks，API05增加timetable_import_files与schedule_change_logs，共四张支撑表不计入原66张业务候选表。API04增加D04九表，API05增加D05八表及两支撑表，当前未安装真实健康读取、供应商映射或截图识别器。users等实体沿用UUID主键，roles用整数，user_roles为联合主键。user_profiles与user_settings以user_id为主键。预设目录使用稳定字符串代码。
 
 | 候选字段或约束 | 当前实施 |
 | --- | --- |
@@ -45,6 +45,23 @@ API04第四迁移增加以下九张物理表；内部主键/外键统一复用VA
 | idempotency_records资源信息 | 增可空resource_kind/resource_id及用户/资源索引，原模块继续可空。手动删除及穿戴订正清理将相关result设为tombstone，保留请求摘要防止旧键复活数据；重放返回409 |
 
 未知结束时间记录不能被完整统计静默忽略，区间冲突或无法可靠拆分时返回不可比且无推断数值。实际0值保留，缺失不填0。全部测试夹具仅写随机临时库，不表示已有真实穿戴数据。
+
+API05第五迁移增加十表；精确类型、可空性及索引见[Prisma模型](../backend/prisma/schema.prisma)，下表是对候选D05的实施映射，不新增另一套业务定义。
+
+| 实施表 | 当前结构与约束 |
+| --- | --- |
+| semesters | UUID，user_id外键，user_id/starts_on唯一；DATE起点、weeks、timezone、聚合version；最多100学期 |
+| class_time_slots | UUID，semester_id外键，semester_id/slot_no唯一；CHAR(5) HH:mm，服务端校验顺序与不重叠 |
+| courses | UUID，semester_id外键，名称/教师；deleted_at软删除，最多300未删除课程/学期 |
+| course_schedules | UUID，course_id与首末节次外键；position为对外索引，active_position可空；course_id/active_position唯一，归档后置NULL保留原例外，weeks JSON及可空location |
+| schedule_exceptions | UUID，schedule_id外键；schedule_id/occurrence_key唯一，base:原日期或add:新增起点；cancel/move/add、原DATE、UTC起止及位置 |
+| personal_events | UUID，user_id外键；UTC起止、timezone、recurrence JSON、提醒与免打扰、version/reminder_generation；active_from/active_until截断规则、parent_event_id受控同用户历史引用、deleted_at软删除 |
+| personal_event_exceptions | UUID，event_id外键，event_id/occurrence_date唯一；原实例DATE，cancel/modify及校验后的overrides JSON |
+| timetable_import_tasks | UUID，semester_id外键；base_version、requested_auth_version及requested_session_id绑定发起会话；状态/尝试/错误码、snapshot/draft/issues/diff JSON、24小时expires_at；状态及过期索引 |
+| timetable_import_files | task_id/file_id联合主键及真实外键，阻止在途任务图片引用失联；成功后释放keep_original=false的引用，过期全部释放；实际对象清理待文件服务 |
+| schedule_change_logs | UUID，user_id外键；资源、动作、前后版本及必要快照，与变更同事务；按user_id/created_at/id索引，仅内部历史，不提供跨用户读取 |
+
+同一用户users行锁覆盖课表与日程写入，权限校验先于幂等重放。未来日程拆分仅迁移可承载例外，重复删除不重复创建历史。导入草稿无写课程权限，确认时重验会话、文件及版本；替换只删除显式remove_ids且属于预览absent的课程。过期扫描只清任务副本和文件引用，不删除已确认课程或个人日程。
 
 ## 每表共有字段
 

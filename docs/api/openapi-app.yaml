@@ -2515,6 +2515,11 @@ paths:
                 import_id: {type: string, minLength: 1}
                 version: {type: integer, minimum: 1}
                 mode: {type: string, enum: [merge, replace]}
+                remove_ids:
+                  type: array
+                  maxItems: 300
+                  description: 仅replace允许，必须显式列出预览diff.absent中的本人课程；缺失不自动删除
+                  items: {type: string, minLength: 1, maxLength: 36}
                 courses:
                   type: array
                   items: {$ref: '#/components/schemas/CourseItem'}
@@ -2530,7 +2535,7 @@ paths:
               version: 1
               mode: merge
               courses:
-                - id: draft1
+                - id: new:00000000-0000-4000-8000-000000000001
                   course: {name: 摄影, times: [{weekday: 1, first_slot: 1, last_slot: 2, weeks: [1, 2]}]}
               confirmed: true
       parameters:
@@ -2563,7 +2568,7 @@ paths:
                   semester_id: semester_id_01
                   version: 1
                   courses:
-                    - id: draft1
+                    - id: 00000000-0000-4000-8000-000000000002
                       course: {name: 摄影, times: [{weekday: 1, first_slot: 1, last_slot: 2, weeks: [1, 2]}]}
                   exceptions: []
                 request_id: req_01
@@ -7014,14 +7019,15 @@ components:
       type: object
       additionalProperties: false
       properties:
-        name: {type: string}
+        name: {type: string, minLength: 1, maxLength: 80}
         starts_on: {type: string, format: date}
-        weeks: {type: integer, minimum: 1}
-        timezone: {type: string}
+        weeks: {type: integer, minimum: 1, maximum: 52}
+        timezone: {type: string, minLength: 1, maxLength: 64}
         slots:
           type: array
           items: {$ref: '#/components/schemas/Slot'}
           minItems: 1
+          maxItems: 24
       required:
         - name
         - starts_on
@@ -7032,7 +7038,7 @@ components:
       type: object
       additionalProperties: false
       properties:
-        slot: {type: integer, minimum: 1}
+        slot: {type: integer, minimum: 1, maximum: 24}
         start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
         end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
       required:
@@ -7051,6 +7057,10 @@ components:
         exceptions:
           type: array
           items: {$ref: '#/components/schemas/Exception'}
+        occurrences:
+          type: array
+          description: 提交日期范围时返回展开课次，基础courses保持完整
+          items: {$ref: '#/components/schemas/CourseOccurrence'}
       required:
         - semester_id
         - version
@@ -7062,19 +7072,32 @@ components:
       properties:
         id: {type: string, minLength: 1}
         course: {$ref: '#/components/schemas/Course'}
+        version: {type: integer, minimum: 1, description: 所属学期聚合版本}
       required:
         - id
         - course
+    CourseOccurrence:
+      type: object
+      additionalProperties: false
+      properties:
+        course_id: {type: string, minLength: 1}
+        schedule_index: {type: integer, minimum: 0, maximum: 31}
+        original_day: {type: string, format: date}
+        start: {type: string, format: date-time}
+        end: {type: string, format: date-time}
+        location: {type: string}
+      required: [course_id, schedule_index, original_day, start, end]
     Course:
       type: object
       additionalProperties: false
       properties:
-        name: {type: string}
-        teacher: {type: string}
+        name: {type: string, minLength: 1, maxLength: 100}
+        teacher: {type: string, maxLength: 64}
         times:
           type: array
           items: {$ref: '#/components/schemas/ClassTime'}
           minItems: 1
+          maxItems: 32
       required:
         - name
         - times
@@ -7083,13 +7106,14 @@ components:
       additionalProperties: false
       properties:
         weekday: {type: integer, minimum: 1, maximum: 7}
-        first_slot: {type: integer, minimum: 1}
-        last_slot: {type: integer, minimum: 1}
+        first_slot: {type: integer, minimum: 1, maximum: 24}
+        last_slot: {type: integer, minimum: 1, maximum: 24}
         weeks:
           type: array
-          items: {type: integer, minimum: 1}
+          items: {type: integer, minimum: 1, maximum: 52}
           minItems: 1
-        location: {type: string}
+          maxItems: 52
+        location: {type: string, maxLength: 128}
       required:
         - weekday
         - first_slot
@@ -7100,6 +7124,7 @@ components:
       additionalProperties: false
       properties:
         course_id: {type: string, minLength: 1}
+        schedule_index: {type: integer, minimum: 0, maximum: 31, description: 对应course.times从0开始的索引，同日多课次时必填}
         kind: {type: string, enum: [cancel, move, add]}
         original_day: {type: string, format: date}
         start: {type: string, format: date-time}
@@ -7128,6 +7153,7 @@ components:
         id: {type: string, minLength: 1}
         version: {type: integer, minimum: 1}
         status: {type: string, enum: [queued, ready, failed, imported]}
+        error_code: {type: integer, description: 脱敏业务错误码，过期为15003}
         courses:
           type: array
           items: {$ref: '#/components/schemas/DraftCourse'}
@@ -7177,6 +7203,8 @@ components:
         id: {type: string, minLength: 1}
         details: {$ref: '#/components/schemas/EventInput'}
         version: {type: integer, minimum: 1}
+        occurrence_date: {type: string, format: date, description: 原始实例日期，移动后仍用此值定位}
+        checked_until: {type: string, format: date, description: 本次写入已检查的实例日期截止，包含末次跨日尾部；无限重复最多366自然日}
       required:
         - id
         - details
@@ -7185,12 +7213,12 @@ components:
       type: object
       additionalProperties: false
       properties:
-        title: {type: string}
+        title: {type: string, minLength: 1, maxLength: 150}
         start: {type: string, format: date-time}
         end: {type: string, format: date-time}
         timezone: {type: string}
         repeat: {$ref: '#/components/schemas/Repeat'}
-        reminder_minutes: {type: integer, minimum: 0}
+        reminder_minutes: {type: integer, minimum: 0, maximum: 10080, description: 目前仅保存提醒配置，实际投递尚未接入}
         mute_care: {type: boolean}
         location: {type: string}
       required:

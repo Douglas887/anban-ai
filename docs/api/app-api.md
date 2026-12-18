@@ -105,6 +105,18 @@ state为10分钟、一次性且绑定发起安伴会话的随机值，code与err
 
 ## API05 课表与个人日程
 
+十八个入口已实现基础能力，仅在独立临时库验证。所有资源绑定本人当前会话；写入UUID幂等，先锁本人、重验会话，再在同一事务比较学期/日程版本及保存变更记录。课程写入的version是学期聚合版本。查询日期成对提交、含首尾自然日，最多366天；课程和日程按声明时区展开，时刻存UTC，相邻区间不冲突。
+
+学期最多52周、24节，starts_on为教学第1周起点；weekday为周一1至周日7。课程最多32时段、周数不得超出学期。带日期GET课表增加occurrences；CourseItem增加version。调停课可用schedule_index从0定位course.times，同日多次课时必须指定，避免误改其他课次。
+
+个人日程支持daily/weekly；weekly省略weekdays时使用起始星期，until省略表示持续重复。单次最长7天，单次展开最多20000实例。重复保持当地墙钟，夏令时重叠选较早时刻，不存在的时刻返回422/14003，allow_conflict不能跳过时间校验。写入冲突检查最多覆盖起点后366个自然日，并覆盖末次跨日实例尾部；Event.checked_until说明已检查的实例日期截止，不保证无限未来。GET实例及single修改返回occurrence_date，标识原实例日期而非改动后日期。future拆分并迁移后续例外，新规则不能承载时409；删除保留已开始历史，同时移除尚未开始的移动例外。提醒目前仅保存配置与更新代次，尚无实际投递。
+
+空档仅是候选。建议优先morning/afternoon/evening显式偏好，随后提供其他候选，不创建日程。场景仅依据真实课次、日程与关怀设置；空学期仍unknown，上课muted=true，不从标题猜测考试或自习。
+
+截图识别生产适配器尚未接入，POST recognize默认503/20001且不造任务。基础队列仅在注入识别器后工作；临时测试使用测试替身。图片元数据须本人ready、purpose=timetable、未过期，支持JPEG/PNG/WebP，最多10张、每张10MiB、合计40MiB；实际文件上传和本体验证仍待API06。草稿24小时过期、最多3次尝试、单次上游超时30秒，运行前后核验会话、文件、学期版本与尝试代次。只生成字段问题、可验证冲突和diff，不直接写课表。
+
+Import.version为识别时base_version；确认须当前版本相同。草稿新课ID为new:UUID；已有课程只能用本人课程ID。merge保留未列课程；replace也不自动删除，只有显式remove_ids列出的预览absent课程才移除，merge不接受删除。个人日程保持。导入和文件引用释放同事务，过期草稿正文与文件引用定时清理。
+
 | 方法与路径 | 输入 | 返回 data | 行为与约束 |
 | --- | --- | --- | --- |
 | `GET /api/v1/semesters` | 无 | 200 `List<Term>` | 列出学期和作息 |
@@ -116,10 +128,10 @@ state为10分钟、一次性且绑定发起安伴会话的随机值，code与err
 | `POST /api/v1/timetable/exceptions` | 幂等 · `Exception` | 200 `Table` | 新增或更新调课、停课或补课例外 |
 | `POST /api/v1/timetable/recognize` | 幂等 · `semester_id:ID, file_ids:NonEmptyList<id>` | 202 `Import` | 启动识别，图片须已校验且未超动态限制 |
 | `GET /api/v1/timetable/imports/{id}` | 无 | 200 `Import` | 返回识别草稿、低置信字段、冲突与增删改差异 |
-| `POST /api/v1/timetable/import` | 幂等 · `import_id:ID, version:positiveInt, mode:merge/replace, courses:List<CourseItem>, confirmed:true` | 200 `Table` | 提交已校对最终清单，版本冲突拒绝，缺失课程不自动删除，保留个人日程 |
+| `POST /api/v1/timetable/import` | 幂等 · `import_id:ID, version:positiveInt, mode:merge/replace, courses:List<CourseItem>, remove_ids?:List<ID>, confirmed:true` | 200 `Table` | 提交已校对最终清单，版本冲突拒绝，缺失课程不自动删除，保留个人日程 |
 | `GET /api/v1/personal-events` | 查询 `start_date:date, end_date:date` | 200 `List<Event>` | 展开范围内日程并应用例外 |
 | `POST /api/v1/personal-events` | 幂等 · `ScheduleInput` | 200 `Event` | 创建日程，重叠须显式确认 |
-| `PATCH /api/v1/personal-events/{id}` | 幂等 · `EventUpdate` | 200 `Event` | 按本次、未来或全部范围修改，重排提醒 |
+| `PATCH /api/v1/personal-events/{id}` | 幂等 · `EventUpdate` | 200 `Event` | 按本次、未来或全部范围修改，更新提醒代次，投递待接入 |
 | `DELETE /api/v1/personal-events/{id}` | 幂等 · 查询 `scope:single/future/all, occurrence_date:date, version:positiveInt` | 200 `Ack` | 按范围删除并保留已发生历史 |
 | `POST /api/v1/schedules/check-conflicts` | `start:date-time, end:date-time, exclude_event_id?:ID` | 200 `Conflict` | 仅检测冲突和备选时段 |
 | `GET /api/v1/schedules/free-time` | 查询 `date:date, min_duration_minutes?:positiveInt` | 200 `List<Period>` | 计算候选空档，不推断本人一定有空 |

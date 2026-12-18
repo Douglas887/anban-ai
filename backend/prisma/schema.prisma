@@ -31,6 +31,9 @@ model users {
  health_baselines health_baselines[]
  health_corrections health_record_corrections[]
  manual_health_records manual_health_records[]
+ semesters semesters[]
+ personal_events personal_events[]
+ schedule_changes schedule_change_logs[]
 }
 model roles {
  id Int @id @default(autoincrement())
@@ -163,6 +166,7 @@ model files {
  updated_at DateTime @updatedAt @db.DateTime(3)
  user users @relation(fields:[user_id],references:[id])
  profiles user_profiles[]
+ timetable_import_files timetable_import_files[]
  @@unique([storage,object_key])
  @@index([user_id,status])
 }
@@ -435,4 +439,153 @@ model manual_health_records {
  updated_at DateTime @updatedAt @db.DateTime(3)
  user users @relation(fields:[user_id],references:[id])
  @@index([user_id,at,id])
+}
+
+model semesters {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ name String @db.VarChar(80)
+ starts_on DateTime @db.Date
+ weeks Int
+ timezone String @db.VarChar(64)
+ version Int @default(1)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ slots class_time_slots[]
+ courses courses[]
+ imports timetable_import_tasks[]
+ @@unique([user_id,starts_on])
+}
+model class_time_slots {
+ id String @id @db.VarChar(36)
+ semester_id String @db.VarChar(36)
+ slot_no Int
+ starts_at String @db.Char(5)
+ ends_at String @db.Char(5)
+ semester semesters @relation(fields:[semester_id],references:[id])
+ first_schedules course_schedules[] @relation("calendar_first_slot")
+ last_schedules course_schedules[] @relation("calendar_last_slot")
+ @@unique([semester_id,slot_no])
+}
+model courses {
+ id String @id @db.VarChar(36)
+ semester_id String @db.VarChar(36)
+ name String @db.VarChar(100)
+ teacher String? @db.VarChar(64)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ semester semesters @relation(fields:[semester_id],references:[id])
+ schedules course_schedules[]
+ @@index([semester_id,name])
+}
+model course_schedules {
+ id String @id @db.VarChar(36)
+ course_id String @db.VarChar(36)
+ position Int
+ active_position Int?
+ weekday Int
+ first_slot_id String @db.VarChar(36)
+ last_slot_id String @db.VarChar(36)
+ weeks Json
+ location String? @db.VarChar(128)
+ archived_at DateTime? @db.DateTime(3)
+ course courses @relation(fields:[course_id],references:[id])
+ first_slot class_time_slots @relation("calendar_first_slot",fields:[first_slot_id],references:[id])
+ last_slot class_time_slots @relation("calendar_last_slot",fields:[last_slot_id],references:[id])
+ exceptions schedule_exceptions[]
+ @@unique([course_id,active_position])
+}
+model schedule_exceptions {
+ id String @id @db.VarChar(36)
+ schedule_id String @db.VarChar(36)
+ occurrence_key String @db.VarChar(100)
+ kind String @db.VarChar(16)
+ original_day DateTime? @db.Date
+ starts_at DateTime? @db.DateTime(3)
+ ends_at DateTime? @db.DateTime(3)
+ location String? @db.VarChar(128)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ schedule course_schedules @relation(fields:[schedule_id],references:[id])
+ @@unique([schedule_id,occurrence_key])
+}
+model personal_events {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ title String @db.VarChar(150)
+ starts_at DateTime @db.DateTime(3)
+ ends_at DateTime @db.DateTime(3)
+ timezone String @db.VarChar(64)
+ recurrence Json?
+ reminder_min Int?
+ mute_care Boolean
+ location String? @db.VarChar(128)
+ version Int @default(1)
+ reminder_generation Int @default(1)
+ active_from DateTime? @db.Date
+ active_until DateTime? @db.Date
+ parent_event_id String? @db.VarChar(36)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ exceptions personal_event_exceptions[]
+ @@index([user_id,starts_at])
+}
+model personal_event_exceptions {
+ id String @id @db.VarChar(36)
+ event_id String @db.VarChar(36)
+ occurrence_date DateTime @db.Date
+ kind String @db.VarChar(16)
+ overrides Json?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ event personal_events @relation(fields:[event_id],references:[id])
+ @@unique([event_id,occurrence_date])
+}
+model timetable_import_tasks {
+ id String @id @db.VarChar(36)
+ semester_id String @db.VarChar(36)
+ base_version Int
+ requested_auth_version Int
+ requested_session_id String @db.VarChar(36)
+ status String @default("queued") @db.VarChar(24)
+ attempts Int @default(0)
+ error_code Int?
+ snapshot Json?
+ draft Json?
+ issues Json?
+ diff Json?
+ mode String? @db.VarChar(16)
+ expires_at DateTime @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ semester semesters @relation(fields:[semester_id],references:[id])
+ files timetable_import_files[]
+ @@index([semester_id,status])
+ @@index([status,expires_at])
+}
+model timetable_import_files {
+ task_id String @db.VarChar(36)
+ file_id String @db.VarChar(36)
+ task timetable_import_tasks @relation(fields:[task_id],references:[id])
+ file files @relation(fields:[file_id],references:[id])
+ @@id([task_id,file_id])
+ @@index([file_id])
+}
+model schedule_change_logs {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ resource_kind String @db.VarChar(24)
+ resource_id String @db.VarChar(36)
+ action String @db.VarChar(32)
+ version_before Int?
+ version_after Int
+ snapshot_before Json?
+ snapshot_after Json?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@index([user_id,created_at,id])
 }

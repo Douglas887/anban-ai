@@ -2,7 +2,7 @@
 
 [数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。所有图均表示拟议关系。
 
-API01–04已建30张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前API03/04结构；后续分域图保留66张业务候选关系。当前额外的批次与清理任务两表用于持久恢复，尚无真实华为健康读取或明细写入器。
+API01–05已建40张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前API03–05结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用与日程变更记录共四表用于恢复及一致性，尚无真实华为健康读取、明细写入器或截图识别器。
 
 ```mermaid
 erDiagram
@@ -28,6 +28,25 @@ erDiagram
     users ||--o{ health_daily_summaries : user_id
     users ||--o{ health_baselines : user_id
     users ||--o{ manual_health_records : user_id
+```
+
+当前D05物理关系如下。课程软删除，原时段归档后保留例外；parent_event_id是服务端核验同用户的历史引用，未声明自引用外键。会话ID绑定由服务端重验，不复制令牌。
+
+```mermaid
+erDiagram
+    users ||--o{ semesters : user_id
+    semesters ||--o{ class_time_slots : semester_id
+    semesters ||--o{ courses : semester_id
+    courses ||--o{ course_schedules : course_id
+    class_time_slots ||--o{ course_schedules : first_slot_id
+    class_time_slots ||--o{ course_schedules : last_slot_id
+    course_schedules ||--o{ schedule_exceptions : schedule_id
+    users ||--o{ personal_events : user_id
+    personal_events ||--o{ personal_event_exceptions : event_id
+    semesters ||--o{ timetable_import_tasks : semester_id
+    timetable_import_tasks ||--o{ timetable_import_files : task_id
+    files ||--o{ timetable_import_files : file_id
+    users ||--o{ schedule_change_logs : user_id
 ```
 
 ## 跨域总览
