@@ -7829,16 +7829,17 @@ components:
       type: object
       additionalProperties: false
       properties:
-        available_minutes: {type: integer, minimum: 1}
-        location: {type: string}
-        intensity: {type: string}
-        social_mode: {type: string}
-        energy_level: {type: string}
+        available_minutes: {type: integer, minimum: 1, maximum: 10080}
+        location: {type: string, enum: [indoor, outdoor, any]}
+        intensity: {type: string, enum: [low, moderate, high, any]}
+        social_mode: {type: string, enum: [solo, group, any]}
+        energy_level: {type: string, enum: [low, medium, high, any]}
         interests:
           type: array
-          items: {type: string}
+          items: {type: string, minLength: 1, maxLength: 80}
+          maxItems: 30
         explore_new: {type: boolean}
-        description: {type: string}
+        description: {type: string, maxLength: 2000, description: 非空描述需要AI适配器；未配置时503，不假装已理解}
     Rec:
       type: object
       additionalProperties: false
@@ -7862,6 +7863,19 @@ components:
         version: {type: integer, minimum: 1}
         started_at: {type: string, format: date-time}
         planned_event_id: {type: string, minLength: 1}
+        planned_minutes: {type: integer, minimum: 1, maximum: 10080}
+        activity: {$ref: '#/components/schemas/Activity'}
+        completion:
+          type: object
+          additionalProperties: false
+          properties:
+            confirmed_at: {type: string, format: date-time}
+            note: {type: string, maxLength: 2000}
+            file_ids:
+              type: array
+              maxItems: 10
+              items: {type: string, minLength: 1}
+          required: [confirmed_at]
       required:
         - id
         - recommendation_id
@@ -7874,6 +7888,7 @@ components:
       properties:
         id: {type: string, minLength: 1}
         recommendation_id: {type: string, minLength: 1}
+        recommendation: {$ref: '#/components/schemas/Rec'}
       required:
         - id
         - recommendation_id

@@ -116,6 +116,7 @@ export class CalendarService{
   calendarDays(input.start_date,input.end_date);const tz=await this.timezone(tx,user);
   return expandEvents(await this.allEvents(tx,user),midnight(input.start_date,tz),dayBounds(input.end_date,tz).end).map(o=>({id:o.id,details:o.details,version:o.version,occurrence_date:o.occurrence_date}));
  });}
+ createEventInTransaction(tx:Tx,user:string,input:{event:EventInput;allow_conflict:boolean}){return this.eventOps.createInTransaction(tx,user,input);}
  createEvent(token:string,input:{event:EventInput;allow_conflict:boolean},key:string){return this.eventOps.create(token,input,key);}
  updateEvent(token:string,id:string,input:EventUpdate,key:string){return this.eventOps.update(token,id,input,key);}
  deleteEvent(token:string,id:string,input:{scope:'single'|'future'|'all';occurrence_date:string;version:number},key:string){return this.eventOps.delete(token,id,input,key);}

@@ -18,6 +18,11 @@ model users {
  onboarding_step String? @db.VarChar(40)
  created_at DateTime @default(now()) @db.DateTime(3)
  updated_at DateTime @updatedAt @db.DateTime(3)
+ activity_recommendations activity_recommendations[]
+ actions user_activities[] @relation("action_owner")
+ running_action user_activities? @relation("running_owner")
+ activity_favorites activity_favorites[]
+ user_achievements user_achievements[]
  memories user_memories[]
  memory_candidates memory_candidates[]
  devices user_devices[]
@@ -288,6 +293,7 @@ model health_sync_logs {
 }
 
 model health_data_sources {
+ activity_links activity_health_links[]
  id String @id @db.VarChar(36)
  authorization_id String @db.VarChar(36)
  source_key String @db.VarChar(64)
@@ -521,6 +527,7 @@ model schedule_exceptions {
  @@unique([schedule_id,occurrence_key])
 }
 model personal_events {
+ activity user_activities?
  id String @id @db.VarChar(36)
  user_id String @db.VarChar(36)
  title String @db.VarChar(150)
@@ -619,6 +626,7 @@ model conversations {
  @@index([user_id,updated_at,id])
 }
 model messages {
+ activity_recommendations activity_recommendations[]
  memory_candidates memory_candidates[]
  id String @id @db.VarChar(36)
  conversation_id String @db.VarChar(36)
@@ -781,4 +789,130 @@ model memory_change_logs {
  memory user_memories @relation(fields:[memory_id],references:[id])
  candidate memory_candidates? @relation(fields:[candidate_id],references:[id])
  @@unique([memory_id,version])
+}
+
+model activity_categories {
+ id String @id @db.VarChar(64)
+ code String @unique @db.VarChar(40)
+ name String @db.VarChar(80)
+ templates activity_templates[]
+ recommendations activity_recommendations[]
+}
+model activity_templates {
+ id String @id @db.VarChar(64)
+ category_id String @db.VarChar(64)
+ title String @db.VarChar(128)
+ instructions String @db.Text
+ duration_min Int
+ constraints Json
+ enabled Boolean @default(true)
+ catalog_version Int @default(1)
+ category activity_categories @relation(fields:[category_id],references:[id])
+ recommendations activity_recommendations[]
+ @@index([category_id,enabled])
+}
+model activity_recommendations {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ template_id String? @db.VarChar(64)
+ message_id String? @db.VarChar(36)
+ category_id String @db.VarChar(64)
+ title String @db.VarChar(128)
+ instructions String @db.Text
+ rationale String @db.Text
+ duration_min Int
+ status String @default("recommended") @db.VarChar(20)
+ expires_at DateTime @db.DateTime(3)
+ direction String @db.VarChar(24)
+ snapshot Json
+ catalog_version Int @default(1)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ template activity_templates? @relation(fields:[template_id],references:[id])
+ message messages? @relation(fields:[message_id],references:[id])
+ category activity_categories @relation(fields:[category_id],references:[id])
+ action user_activities?
+ favorites activity_favorites[]
+ @@index([user_id,status,created_at])
+}
+model user_activities {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ recommendation_id String @unique @db.VarChar(36)
+ planned_min Int
+ status String @default("accepted") @db.VarChar(20)
+ started_at DateTime? @db.DateTime(3)
+ ended_at DateTime? @db.DateTime(3)
+ elapsed_sec Int @default(0)
+ elapsed_ms BigInt @default(0)
+ segment_started_at DateTime? @db.DateTime(3)
+ paused_at DateTime? @db.DateTime(3)
+ total_paused_seconds Int @default(0)
+ version Int @default(1)
+ planned_event_id String? @unique @db.VarChar(36)
+ running_owner_id String? @unique @db.VarChar(36)
+ snapshot Json
+ catalog_version Int @default(1)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation("action_owner",fields:[user_id],references:[id])
+ running_owner users? @relation("running_owner",fields:[running_owner_id],references:[id])
+ recommendation activity_recommendations @relation(fields:[recommendation_id],references:[id])
+ event personal_events? @relation(fields:[planned_event_id],references:[id])
+ logs activity_status_logs[]
+ checkin activity_checkins?
+ health_links activity_health_links[]
+ @@index([user_id,status,created_at])
+}
+model activity_status_logs {
+ id String @id @db.VarChar(36)
+ activity_id String @db.VarChar(36)
+ seq Int
+ from_status String? @db.VarChar(20)
+ to_status String @db.VarChar(20)
+ created_at DateTime @db.DateTime(3)
+ activity user_activities @relation(fields:[activity_id],references:[id])
+ @@unique([activity_id,seq])
+}
+model activity_checkins {
+ id String @id @db.VarChar(36)
+ activity_id String @unique @db.VarChar(36)
+ confirmed_at DateTime @db.DateTime(3)
+ note String? @db.Text
+ activity user_activities @relation(fields:[activity_id],references:[id])
+}
+model activity_health_links {
+ id String @id @db.VarChar(36)
+ activity_id String @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ metric String @db.VarChar(24)
+ range_start DateTime @db.DateTime(3)
+ range_end DateTime @db.DateTime(3)
+ activity user_activities @relation(fields:[activity_id],references:[id])
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@unique([activity_id,source_id,metric,range_start])
+}
+model achievements {
+ id String @id @db.VarChar(64)
+ code String @unique @db.VarChar(40)
+ name String @db.VarChar(80)
+ rule Json
+ users user_achievements[]
+}
+model user_achievements {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ achievement_id String @db.VarChar(64)
+ awarded_at DateTime @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ achievement achievements @relation(fields:[achievement_id],references:[id])
+ @@unique([user_id,achievement_id])
+}
+model activity_favorites {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ recommendation_id String @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ recommendation activity_recommendations @relation(fields:[recommendation_id],references:[id])
+ @@unique([user_id,recommendation_id])
 }

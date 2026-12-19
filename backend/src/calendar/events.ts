@@ -36,13 +36,16 @@ export class EventOperations{
  }
  create(token:string,input:{event:EventInput;allow_conflict:boolean},key:string){
   const event=normalize(input.event);
-  return this.access.write(token,'calendar.event.create',key,{event,allow_conflict:input.allow_conflict},async(tx,user)=>{
+  return this.access.write(token,'calendar.event.create',key,{event,allow_conflict:input.allow_conflict},(tx,user)=>this.createInTransaction(tx,user,{...input,event}));
+ }
+ async createInTransaction(tx:Tx,user:string,input:{event:EventInput;allow_conflict:boolean}){
+   const event=normalize(input.event);
    if(await tx.personal_events.count({where:{user_id:user,deleted_at:null}})>=2000)throw new ApiError(422,14003,'日程数量超过上限');
    const row=await tx.personal_events.create({data:{id:randomUUID(),user_id:user,...rowValues(event)},include:{exceptions:true}}),data=eventData(row);
    const until=await this.validate(tx,user,data,input.allow_conflict);
    await this.access.log(tx,user,'event',row.id,'create',null,1,undefined,event);return this.view(data,until);
-  });
  }
+
  update(token:string,id:string,input:EventUpdate,key:string){
   const event=normalize(input.event);
   return this.access.write(token,'calendar.event.update',key,{id,...input,event},async(tx,user)=>{

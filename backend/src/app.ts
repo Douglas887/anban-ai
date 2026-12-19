@@ -1,3 +1,5 @@
+import {ActivityService} from './activity/service';
+import {ActivityController} from './activity/controller';
 import {MemoryService} from './memory/service';
 import {MemoryController} from './memory/controller';
 import 'reflect-metadata';
@@ -52,8 +54,8 @@ export function configure(app:INestApplication){
  app.useGlobalInterceptors({intercept:(context,next)=>next.handle().pipe(map(data=>({code:0,message:'success',data,request_id:context.switchToHttp().getRequest().requestId})))});
  app.enableShutdownHooks();
 }
-export function createModule(service:AuthService,profiles?:ProfileService,huawei?:HuaweiService,health?:HealthService,calendar?:CalendarService,chat?:ChatService,files?:FileService,memory?:MemoryService){
- @Module({controllers:[AuthController,...(memory?[MemoryController]:[]),...(profiles?[ProfileController]:[]),...(huawei?[HuaweiController]:[]),...(health?[HealthController]:[]),...(calendar?[CalendarController]:[]),...(chat?[ChatController]:[]),...(files?[FileController]:[])],providers:[...(memory?[{provide:MemoryService,useValue:memory}]:[]),{provide:AuthService,useValue:service},...(profiles?[{provide:ProfileService,useValue:profiles}]:[]),...(huawei?[{provide:HuaweiService,useValue:huawei}]:[]),...(health?[{provide:HealthService,useValue:health}]:[]),...(calendar?[{provide:CalendarService,useValue:calendar}]:[]),...(chat?[{provide:ChatService,useValue:chat}]:[]),...(files?[{provide:FileService,useValue:files}]:[])]})
+export function createModule(service:AuthService,profiles?:ProfileService,huawei?:HuaweiService,health?:HealthService,calendar?:CalendarService,chat?:ChatService,files?:FileService,memory?:MemoryService,activity?:ActivityService){
+ @Module({controllers:[AuthController,...(activity?[ActivityController]:[]),...(memory?[MemoryController]:[]),...(profiles?[ProfileController]:[]),...(huawei?[HuaweiController]:[]),...(health?[HealthController]:[]),...(calendar?[CalendarController]:[]),...(chat?[ChatController]:[]),...(files?[FileController]:[])],providers:[...(activity?[{provide:ActivityService,useValue:activity}]:[]),...(memory?[{provide:MemoryService,useValue:memory}]:[]),{provide:AuthService,useValue:service},...(profiles?[{provide:ProfileService,useValue:profiles}]:[]),...(huawei?[{provide:HuaweiService,useValue:huawei}]:[]),...(health?[{provide:HealthService,useValue:health}]:[]),...(calendar?[{provide:CalendarService,useValue:calendar}]:[]),...(chat?[{provide:ChatService,useValue:chat}]:[]),...(files?[{provide:FileService,useValue:files}]:[])]})
  class AppModule{}
  return AppModule;
 }

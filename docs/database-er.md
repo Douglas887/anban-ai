@@ -2,7 +2,7 @@
 
 [数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。所有图均表示拟议关系。
 
-API01–07基础已建51张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用、日程变更记录和生成流事件共五表用于恢复及一致性，真实华为、识别器、生产AI与COS仍未接入。
+API01–08基础已建61张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用、日程变更记录和生成流事件共五表用于恢复及一致性，真实华为、识别器、生产AI与COS仍未接入。
 
 ```mermaid
 erDiagram
@@ -69,6 +69,29 @@ erDiagram
 ```
 
 ## 跨域总览
+
+API08的行动关系如下。running_owner_id为可空唯一运行占位，服务端同时核对其等于行动本人；完成图片通过通用引用关联，不把多态owner_id画成物理外键。健康辅助表保留，但当前不读取或自动写入真实穿戴关联。
+
+```mermaid
+erDiagram
+    activity_categories ||--o{ activity_templates : category_id
+    activity_categories ||--o{ activity_recommendations : category_id
+    activity_templates o|--o{ activity_recommendations : template_id
+    users ||--o{ activity_recommendations : user_id
+    messages o|--o{ activity_recommendations : message_id
+    activity_recommendations ||--o| user_activities : recommendation_id
+    users ||--o{ user_activities : user_id
+    users o|--o| user_activities : running_owner_id
+    personal_events o|--o| user_activities : planned_event_id
+    user_activities ||--o{ activity_status_logs : activity_id
+    user_activities ||--o| activity_checkins : activity_id
+    user_activities ||--o{ activity_health_links : activity_id
+    health_data_sources ||--o{ activity_health_links : source_id
+    users ||--o{ activity_favorites : user_id
+    activity_recommendations ||--o{ activity_favorites : recommendation_id
+    users ||--o{ user_achievements : user_id
+    achievements ||--o{ user_achievements : achievement_id
+```
 
 API07的记忆关联如下；生成快照通过用户记忆版本与有效期守卫，不依赖模型自行声明权限。候选提议与确认记忆分别保存，变更历史不复制正文。
 
