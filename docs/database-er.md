@@ -1,8 +1,8 @@
 # 数据库实体关系图 · 设计稿
 
-[数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。所有图均表示拟议关系。
+[数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。顶部分别标明当前物理关系，后续分域图保留原候选设计。
 
-API01–08基础已建61张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用、日程变更记录和生成流事件共五表用于恢复及一致性，真实华为、识别器、生产AI与COS仍未接入。
+API01–09基础已建65张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用、日程变更记录和生成流事件共五表用于恢复及一致性，真实华为、识别器、生产AI与COS仍未接入。
 
 ```mermaid
 erDiagram
@@ -107,6 +107,20 @@ erDiagram
 ```
 
 箭头表示数据流或依赖。分域 ER 图只展开本域主键、外键和直接关联。连线标注子表字段，另一端的单线或分叉表示最多一行或多行，圆圈表示允许缺失。跨域表在所属章节展开。多态文件引用的业务目标由服务端校验，不绘制成物理外键。
+
+API09当前物理关系如下。反馈按推荐唯一，行动关联可空；候选来源为聊天或反馈二选一，由服务端核验归属、版本和双重授权。可空追问消息关联保留，但本轮不自动创建消息。
+
+```mermaid
+erDiagram
+    users ||--o{ user_feedback : user_id
+    activity_recommendations ||--o| user_feedback : recommendation_id
+    user_activities o|--o{ user_feedback : activity_id
+    user_feedback ||--o{ feedback_tag_relations : feedback_id
+    feedback_tags ||--o{ feedback_tag_relations : tag_id
+    user_feedback ||--o| feedback_analysis : feedback_id
+    messages o|--o{ feedback_analysis : followup_message_id
+    user_feedback o|--o{ memory_candidates : feedback_id
+```
 
 ```mermaid
 flowchart TD

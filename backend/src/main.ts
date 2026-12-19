@@ -1,3 +1,4 @@
+import {FeedbackService} from './feedback/service';
 import {ActivityService} from './activity/service';
 import {MemoryService} from './memory/service';
 import 'reflect-metadata';
@@ -30,9 +31,10 @@ async function main(){
   calendar=new CalendarService(infra.db,auth,infra.redis);
   const files=new FileService(infra.db,auth,{root:process.env.FILE_STORAGE_ROOT??resolve('.local/files'),secret:c.JWT_SECRET,baseUrl:process.env.PUBLIC_API_URL??'http://127.0.0.1:'+c.PORT+'/api/v1'});
   const memory=new MemoryService(infra.db,auth);
-  const activity=new ActivityService(infra.db,auth,calendar);
-  chat=new ChatService(infra.db,auth,infra.redis,undefined,()=>new Date(),(actor,id)=>files.accessForActor(actor,id),memory);
-  @Module({imports:[createModule(auth,new ProfileService(infra.db,auth,infra.redis),huawei,health,calendar,chat,files,memory,activity),ScheduleModule.forRoot()],providers:[{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
+  const feedback=new FeedbackService(infra.db,auth,memory);
+  const activity=new ActivityService(infra.db,auth,calendar,undefined,undefined,feedback);
+  chat=new ChatService(infra.db,auth,infra.redis,undefined,()=>new Date(),(actor,id)=>files.accessForActor(actor,id),memory,feedback);
+  @Module({imports:[createModule(auth,new ProfileService(infra.db,auth,infra.redis,feedback),huawei,health,calendar,chat,files,memory,activity,feedback),ScheduleModule.forRoot()],providers:[{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
   class Root{}
   const app=await NestFactory.create(Root);
   configure(app);

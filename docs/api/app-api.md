@@ -245,6 +245,14 @@ upcoming列出accepted待执行，current只返回running、无则404；history�
 
 ## API09 行动反馈
 
+本轮沿用六个既定入口。反馈是自愿记录，不改变行动完成状态、计时或徽章；只有本人已completed/cancelled行动可从action路径反馈，推荐路径仅允许明确skipped。未接受或未响应到期不能伪装成已完成或已跳过，outcome由服务端读取。
+
+rating可选1–4，tag_ids最多20个唯一已知原因，text去首尾空白1–2000字；至少一项实质反馈，allow_personalization须显式布尔。PATCH entry完整替换，省略值清除。每推荐一份有效反馈，重复新key应通过修改接口处理；删除后可用新key明确重建并递增版本，旧key不能恢复旧正文。历史只列本人未删反馈，倒序游标默认20、最多100。
+
+总设置feedback_use与逐条allow_personalization同时为true，反馈才可参与分析和后续个性化；默认关闭仍可保存和查看反馈。修改、删除或撤回授权使旧分析、待确认来源候选、相关摘要及旧幂等正文副本失效，迟到结果提交前重新核验。已独立确认的记忆和已接受的行动保持独立管理。
+
+生产AI分析器尚未安装，不编造分类、追问或偏好。内部分析严格区分temporary/preference/environment/time/quality，只有preference可形成API07候选，仍须本人确认；追问可忽略，本轮不自动投递。聊天与推荐适配器只获得仍有效授权的近期反馈，生成逐片段及异步推荐提交前核对版本，撤回后不继续复用旧反馈历史或生成未接受的派生推荐。
+
 | 方法与路径 | 输入 | 返回 data | 行为与约束 |
 | --- | --- | --- | --- |
 | `POST /api/v1/actions/{id}/feedback` | 幂等 · `FeedbackInput` | 200 `Feedback` | 完成或中止后自愿反馈，可跳过追问 |

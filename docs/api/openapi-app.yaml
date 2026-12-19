@@ -7970,9 +7970,11 @@ components:
         rating: {type: integer, minimum: 1, maximum: 4}
         tag_ids:
           type: array
-          items: {type: string, minLength: 1}
+          items: {type: string, minLength: 1, maxLength: 64}
           minItems: 1
-        text: {type: string, minLength: 1}
+          maxItems: 20
+          uniqueItems: true
+        text: {type: string, minLength: 1, maxLength: 2000}
         allow_personalization: {type: boolean}
       required:
         - allow_personalization
@@ -7989,6 +7991,14 @@ components:
         outcome: {type: string, enum: [completed, cancelled, skipped]}
         entry: {$ref: '#/components/schemas/FeedbackInput'}
         version: {type: integer, minimum: 1}
+        analysis:
+          type: object
+          additionalProperties: false
+          description: 仅返回当前源版本且双重授权有效的分析；生产分析器尚未安装，追问不自动投递。
+          properties:
+            classification: {type: string, enum: [temporary, preference, environment, time, quality]}
+            followup: {type: string, minLength: 1, maxLength: 2000}
+          required: [classification]
       required:
         - id
         - recommendation_id

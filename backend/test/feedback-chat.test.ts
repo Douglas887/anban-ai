@@ -1,0 +1,3 @@
+import {it,expect} from 'vitest';
+import {ChatService} from '../src/chat/service';
+it('every task guard checks captured feedback revision and enabled flag',async()=>{let checked=false;const s:any=Object.create(ChatService.prototype);s.access={verify:async()=>{}};s.feedback={verify:async(_tx:any,_user:any,v:number,e:boolean)=>{checked=true;expect(v).toBe(7);expect(e).toBe(true);throw Error('feedback revoked');}};const t:any={requested_auth_version:1,requested_session_id:'session',feedback_version:7,feedback_enabled:true,conversation:{content_epoch:1},conversation_epoch:1,input:{version:1},input_version:1};await expect(s.verifyTask({},'owner',t)).rejects.toThrow('feedback revoked');expect(checked).toBe(true);});

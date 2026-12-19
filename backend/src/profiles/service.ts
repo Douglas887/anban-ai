@@ -1,3 +1,4 @@
+import {FeedbackService} from '../feedback/service';
 import {createHash,randomUUID} from 'node:crypto';
 import {Prisma,PrismaClient} from '@prisma/client';
 import Redis from 'ioredis';
@@ -10,7 +11,7 @@ const visible=<T extends Record<string,unknown>>(value:T)=>Object.fromEntries(Ob
 const canonical=(value:any):string=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':value!==null&&typeof value==='object'?'{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}':JSON.stringify(value);
 const reject=(message:string):never=>{throw new ApiError(422,11001,message);};
 export class ProfileService {
- constructor(private db:PrismaClient,private auth:AuthService,private redis?:Redis){}
+ constructor(private db:PrismaClient,private auth:AuthService,private redis?:Redis,private feedback?:FeedbackService){}
  private async verify(tx:Tx,actor:Actor){
   const user=await tx.users.findUnique({where:{id:actor.id}});
   const session=await tx.user_sessions.findUnique({where:{id:actor.sessionId}});
@@ -84,7 +85,9 @@ export class ProfileService {
  });}
  patchSettings(token:string,key:string,input:SettingsPatch){return this.write(token,'settings.patch',key,input,async(tx,id)=>{
   if(input.timezone)try{new Intl.DateTimeFormat('en',{timeZone:input.timezone}).format();}catch{reject('时区无效');}
+  const before=await tx.user_settings.findUnique({where:{user_id:id}});
   await tx.user_settings.upsert({where:{user_id:id},create:{user_id:id,...input},update:input});
+  if(input.feedback_use!==undefined&&input.feedback_use!==(before?.feedback_use??false))await this.feedback?.invalidate(tx,id);
   return this.settings(tx,id);
  });}
  onboarding(token:string,key:string,input:Guide){return this.write(token,'onboarding.patch',key,input,async(tx,id)=>{

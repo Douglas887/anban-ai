@@ -12,6 +12,9 @@ model users {
  password_hash String @db.VarChar(255)
  status String @default("active") @db.VarChar(16)
  auth_version Int @default(0)
+ feedback_version Int @default(0)
+ feedback_forget_before DateTime? @db.DateTime(3)
+ feedback user_feedback[]
  memory_version Int @default(0)
  memory_forget_before DateTime? @db.DateTime(3)
  onboarding_status String @default("pending") @db.VarChar(16)
@@ -626,6 +629,7 @@ model conversations {
  @@index([user_id,updated_at,id])
 }
 model messages {
+ feedback_followups feedback_analysis[]
  activity_recommendations activity_recommendations[]
  memory_candidates memory_candidates[]
  id String @id @db.VarChar(36)
@@ -697,6 +701,8 @@ model ai_generation_tasks {
  input_version Int
  conversation_epoch Int
  requested_session_id String @db.VarChar(36)
+ feedback_version Int?
+ feedback_enabled Boolean?
  memory_version Int?
  memory_valid_until DateTime? @db.DateTime(3)
  requested_auth_version Int
@@ -754,7 +760,8 @@ model user_memories {
 model memory_candidates {
  id String @id @db.VarChar(36)
  user_id String @db.VarChar(36)
- source_message_id String @db.VarChar(36)
+ source_message_id String? @db.VarChar(36)
+ feedback_id String? @db.VarChar(36)
  source_version Int
  requested_session_id String @db.VarChar(36)
  requested_auth_version Int
@@ -772,7 +779,8 @@ model memory_candidates {
  decided_at DateTime? @db.DateTime(3)
  version Int @default(1)
  user users @relation(fields:[user_id],references:[id])
- message messages @relation(fields:[source_message_id],references:[id])
+ feedback user_feedback? @relation(fields:[feedback_id],references:[id])
+ message messages? @relation(fields:[source_message_id],references:[id])
  target user_memories? @relation("memory_target",fields:[target_id],references:[id])
  confirmed user_memories? @relation("memory_confirmed",fields:[confirmed_memory_id],references:[id])
  logs memory_change_logs[]
@@ -812,6 +820,8 @@ model activity_templates {
  @@index([category_id,enabled])
 }
 model activity_recommendations {
+ feedback user_feedback?
+ feedback_version Int?
  id String @id @db.VarChar(36)
  user_id String @db.VarChar(36)
  template_id String? @db.VarChar(64)
@@ -836,6 +846,7 @@ model activity_recommendations {
  @@index([user_id,status,created_at])
 }
 model user_activities {
+ feedback user_feedback[]
  id String @id @db.VarChar(36)
  user_id String @db.VarChar(36)
  recommendation_id String @unique @db.VarChar(36)
@@ -915,4 +926,50 @@ model activity_favorites {
  user users @relation(fields:[user_id],references:[id])
  recommendation activity_recommendations @relation(fields:[recommendation_id],references:[id])
  @@unique([user_id,recommendation_id])
+}
+
+model user_feedback {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ recommendation_id String @unique @db.VarChar(36)
+ activity_id String? @db.VarChar(36)
+ outcome String @db.VarChar(16)
+ rating Int?
+ text String? @db.Text
+ allow_personalization Boolean
+ version Int @default(1)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ recommendation activity_recommendations @relation(fields:[recommendation_id],references:[id])
+ activity user_activities? @relation(fields:[activity_id],references:[id])
+ tags feedback_tag_relations[]
+ analysis feedback_analysis?
+ candidates memory_candidates[]
+ @@index([user_id,deleted_at,created_at,id])
+}
+model feedback_tags {
+ id String @id @db.VarChar(64)
+ code String @unique @db.VarChar(40)
+ name String @db.VarChar(80)
+ relations feedback_tag_relations[]
+}
+model feedback_tag_relations {
+ feedback_id String @db.VarChar(36)
+ tag_id String @db.VarChar(64)
+ feedback user_feedback @relation(fields:[feedback_id],references:[id])
+ tag feedback_tags @relation(fields:[tag_id],references:[id])
+ @@id([feedback_id,tag_id])
+}
+model feedback_analysis {
+ id String @id @db.VarChar(36)
+ feedback_id String @unique @db.VarChar(36)
+ source_version Int
+ classification String @db.VarChar(24)
+ followup String? @db.Text
+ followup_message_id String? @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ feedback user_feedback @relation(fields:[feedback_id],references:[id])
+ message messages? @relation(fields:[followup_message_id],references:[id])
 }

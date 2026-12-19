@@ -5,7 +5,7 @@ import {ApiError} from '../auth/store';
 import {ChatService} from './service';
 import {applyEvent,emptyOutput,Block,outputText} from './protocol';
 import {json} from './access';
-export type ChatContext={memories?:MemoryView[];task_id:string;now:string;timezone:string;history:{role:string;text:string}[];input:{role:'user';text:string};images?:{url:string;expires_at:string}[]};
+export type ChatContext={feedback?:unknown[];memories?:MemoryView[];task_id:string;now:string;timezone:string;history:{role:string;text:string}[];input:{role:'user';text:string};images?:{url:string;expires_at:string}[]};
 export interface ChatProvider{images?:boolean;generate(context:ChatContext,signal:AbortSignal):AsyncIterable<unknown>;}
 export class GenerationRunner{
  readonly queue:Queue;private worker:Worker;private closing=false;private active=new Map<string,AbortController>();private shutdown?:Promise<void>;
@@ -33,15 +33,17 @@ export class GenerationRunner{
     if(earlier?.id!==id)return;
     await this.chat.verifyTask(tx,user,task);
     const memory=await this.chat.memory?.snapshot(tx,user);
-    const memoryUser=memory?await tx.users.findUniqueOrThrow({where:{id:user}}):undefined;
-    const next=task.attempt+1;await tx.ai_generation_tasks.update({where:{id},data:{...(memory?{memory_version:memory.version,memory_valid_until:memory.valid_until}:{}),state:'running',attempt:next,lease_until:new Date(Date.now()+130000)}});
+    const feedback=await this.chat.feedback?.snapshot(tx,user);
+    const memoryUser=(memory||feedback)?await tx.users.findUniqueOrThrow({where:{id:user}}):undefined;
+    const cutoff=[memoryUser?.memory_forget_before,memoryUser?.feedback_forget_before].filter((d):d is Date=>!!d).sort((a,b)=>+b-+a)[0];
+    const next=task.attempt+1;await tx.ai_generation_tasks.update({where:{id},data:{...(feedback?{feedback_version:feedback.version,feedback_enabled:feedback.enabled}:{}),...(memory?{memory_version:memory.version,memory_valid_until:memory.valid_until}:{}),state:'running',attempt:next,lease_until:new Date(Date.now()+130000)}});
     await this.chat.emit(tx,id,'start',{generation_id:id});
-    const prompts=await tx.messages.findMany({where:{conversation_id:task.conversation_id,deleted_at:null,...(memoryUser?.memory_forget_before?{created_at:{gt:memoryUser.memory_forget_before}}:{}),sender:'user',seq:{lt:task.input.seq}},orderBy:{seq:'desc'},take:15});
+    const prompts=await tx.messages.findMany({where:{conversation_id:task.conversation_id,deleted_at:null,...(cutoff?{created_at:{gt:cutoff}}:{}),sender:'user',seq:{lt:task.input.seq}},orderBy:{seq:'desc'},take:15});
     const answers=await tx.messages.findMany({where:{parent_message_id:{in:prompts.map(p=>p.id)},is_selected:true,status:'completed',deleted_at:null},include:{generation:true}});
-    const history=prompts.reverse().flatMap(p=>{const answer=answers.find(a=>a.parent_message_id===p.id&&(!memory||a.generation?.memory_version===memory.version));return [{role:'user',text:p.body??''},...(answer?[{role:'assistant',text:answer.body??''}]:[])];});
+    const history=prompts.reverse().flatMap(p=>{const answer=answers.find(a=>a.parent_message_id===p.id&&(!memory||a.generation?.memory_version===memory.version)&&(!feedback||a.generation?.feedback_version===feedback.version));return [{role:'user',text:p.body??''},...(answer?[{role:'assistant',text:answer.body??''}]:[])];});
     const attachments=await tx.message_attachments.findMany({where:{message_id:task.input.id},orderBy:{position:'asc'}});await this.chat.attachments(tx,user,attachments.map(a=>a.file_id));
     const settings=await tx.user_settings.findUnique({where:{user_id:user}});
-    return {attempt:next,actor:{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id},fileIds:attachments.map(a=>a.file_id),context:{...(memory?{memories:memory.memories}:{}),task_id:id,now:this.chat.clock().toISOString(),timezone:settings?.timezone??'Asia/Shanghai',history,input:{role:'user' as const,text:task.input.body??''}}};
+    return {attempt:next,actor:{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id},fileIds:attachments.map(a=>a.file_id),context:{...(feedback?{feedback:feedback.records}:{}),...(memory?{memories:memory.memories}:{}),task_id:id,now:this.chat.clock().toISOString(),timezone:settings?.timezone??'Asia/Shanghai',history,input:{role:'user' as const,text:task.input.body??''}}};
    });
    if(!claim){if(job&&lockToken){await job.moveToDelayed(Date.now()+100,lockToken);throw new DelayedError();}return;}attempt=claim.attempt;this.active.set(id,controller);
    let checking=false;heartbeat=setInterval(()=>{if(checking)return;checking=true;void this.chat.access.user(user,async tx=>{
