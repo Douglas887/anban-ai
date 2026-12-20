@@ -16,11 +16,20 @@ from .errors import ServiceError, bad_request, denied
 from .intent import Decision, Intent, recognize
 from .llm.client import LLMClient
 from .llm.errors import ModelError
-from .recommendation.constraints import requirements
-from .recommendation.service import chat_limit, enrich_queries, select_activities
+from .memory import active_memories
+from .recommendation.followup import explain, introduction, is_followup
+from .recommendation.service import (
+    chat_limit,
+    prepare_recommendation,
+    scene_expired,
+    select_activities,
+)
+from .recommendation.session import continuing, previous_requests
+from .recommendation.validation import checked_text, neutral_opening
 from .security import TaskGrant
 from .state import TurnState, overview
 from .tools import ToolsClient
+from .usage import MARKER, Usage, request_text
 
 # Conservative input budget: count UTF-8 bytes, plus framing overhead per message.
 MAX_CONTEXT_TOKENS = 32768
@@ -86,11 +95,10 @@ def _background(body: dict, state: TurnState, conversation_only: bool) -> str:
             data["health"] = overview(health, now)
         else:
             data["health"] = {"day": health["day"], "status": "日期不匹配，不用于本轮判断"}
-    memories = []
-    for memory in ctx.get("memories", []):
-        until = memory.get("valid_until")
-        if memory["status"] == "active" and (not until or datetime.fromisoformat(until) > now):
-            memories.append({"category": memory["category"], "content": memory["content"]})
+    memories = [
+        {"category": memory["category"], "content": memory["content"]}
+        for memory in active_memories(ctx.get("memories", []), now)
+    ]
     if memories:
         data["memories"] = memories
     return _json(data)
@@ -117,6 +125,10 @@ def chat_messages(
     guidance = decision.guidance() if decision else ""
     if separate_cards:
         guidance = "活动卡将另行展示。只简短回答本轮的其他查询，不列举或推荐任何活动。"
+    if body.get("_restricted"):
+        guidance += (
+            "用户已停用部分信息。只用本轮提供的有效资料，不复原被排除的信息或声称修改了授权。"
+        )
     if state.disputed or (
         not conversation_only and (state.reports or "health" in body["context"] or evidence)
     ):
@@ -157,19 +169,16 @@ def _reply_messages(
         return chat_messages(body, state, decision, separate_cards=bool(cards))
 
 
-def _introduce(cards: list[dict], after_text: bool):
-    # Use the exact selected names and durations, even when the copy editor timed out.
-    yield ("\n" if after_text else "") + ("可以试试" if len(cards) == 1 else "可以从中选一个。")
-    for i, card in enumerate(cards):
-        data = card["data"]
-        yield ("，或" if i else "") + f"「{data['title']}」（{data['duration_minutes']} 分钟）"
-    yield "。"
-
-
 async def summarize(llm: LLMClient, body: dict, grant: TaskGrant) -> dict:
     if body["from_seq"] > body["to_seq"]:
         raise bad_request()
     _verify_turns(body["turns"])
+    usage = Usage.parse(body["context"], "", body["turns"])
+    if usage.restricted:
+        # A free-form summary cannot identify the origin of a repeated measurement.
+        # Preserve the restriction without copying the disputed record to the model.
+        grant.check(body["context"]["task_id"], [])
+        return {"summary": usage.summary()}
     segment = {key: body[key] for key in ("from_seq", "to_seq", "turns")}
     messages = [
         {"role": "system", "content": SUMMARY_PROMPT},
@@ -192,7 +201,24 @@ async def summarize(llm: LLMClient, body: dict, grant: TaskGrant) -> dict:
 def stream_chat(
     llm: LLMClient, body: dict, grant: TaskGrant, tools: ToolsClient | None = None
 ) -> StreamingResponse:
-    state = TurnState.parse(body["input"]["text"])
+    question = body["input"]["text"]
+    _verify_turns([*body["history"], body["input"]])
+    original_history = body["history"]
+    usage = Usage.parse(body["context"], question, original_history, body.get("summary", ""))
+    if body.get("summary", "").startswith(MARKER):
+        body = body | {"summary": ""}
+    if usage.restricted:
+        body = body | {
+            "context": usage.context(body["context"]),
+            "history": [],
+            "summary": "",
+            "_restricted": True,
+        }
+    request = request_text(question) or question
+    state = TurnState.parse(request)
+    if usage.records:
+        # Individual metrics have already been removed. Keep unrelated readings.
+        state = TurnState(state.reports, False)
     chat_messages(body, state)  # Validate mandatory input before opening the SSE response.
     context = body["context"]
     task_id = context["task_id"]
@@ -212,34 +238,72 @@ def stream_chat(
         parts = []
         try:
             grant.check(task_id, [])
-            question = body["input"]["text"]
+            explanation_history = [] if usage.sources & {"history", "all"} else original_history
+            previous = previous_requests(explanation_history, request)
+            followup = bool(previous) and continuing(request)
             async with asyncio.timeout(grant.exp - time()):
-                decision = await recognize(llm, question, body["history"])
+                decision = await recognize(
+                    llm,
+                    request,
+                    body["history"],
+                    explanation_followup=is_followup(request, explanation_history),
+                    activity_followup=followup,
+                )
             grant.check(task_id, [])
+            explaining = Intent.EXPLAIN in decision.intents
             evidence = {}
-            queries = plan(decision, question, context, state)
-            limit = chat_limit(decision, question)
-            filters = {"description": question}
+            queries = [] if explaining else plan(decision, request, context, state)
+            queries = [
+                q for q in queries if usage.permits_query(q.name, q.arguments, compare=q.compare)
+            ]
+            limit = 0 if explaining else chat_limit(decision, request, followup=followup)
+            filters = {"description": request}
             ranking = {}
-            clarification = ""
+            clarification = explain(question, explanation_history, context) if explaining else ""
             if limit:
-                needs = requirements(filters, context)
-                if needs.ambiguous:
-                    clarification = "想先确认一下，你这次有几分钟、希望在哪里活动？"
-                elif needs.scene in {"in_class", "exam"} or needs.minutes == 0:
-                    clarification = "先不安排即时活动了。等有空时，告诉我你能用几分钟就好。"
-                elif tools is not None:
-                    queries = enrich_queries(queries, context, filters, ranking)
+                queries = prepare_recommendation(
+                    queries, context, filters, ranking, previous, tools
+                )
             async with aclosing(
                 dispatch(queries, context, grant, tools, evidence, ranking)
             ) as progress:
                 async for name, data in progress:
                     yield frame(name, data)
             cards = []
+            reply_context = context
             if limit:
+                needs = ranking["requirements"]
+                if "scene" in ranking:
+                    reply_context = context | {"scene": ranking["scene"]}
+                if ranking.get("scene_pending") or scene_expired(reply_context):
+                    clarification = "暂时无法确认当前场景，先不安排活动。你现在方便活动吗？"
+                elif needs.ambiguous:
+                    clarification = "想先确认一下，你这次有几分钟、希望在哪里活动？"
+                elif needs.blocked:
+                    clarification = "先不安排即时活动了。等有空时，告诉我你能用几分钟就好。"
                 activities = await select_activities(
-                    llm, grant, context, filters, ranking, history=body["history"], limit=limit
+                    llm,
+                    grant,
+                    reply_context,
+                    filters,
+                    ranking,
+                    history=body["history"],
+                    limit=limit,
                 )
+                if not activities and previous and not clarification:
+                    clarification = "暂时没找到满足这些条件的活动。你想调整哪一项限制？"
+                if (
+                    "免打扰" in request
+                    and "scene" in reply_context
+                    and not ranking.get("scene_pending")
+                    and not scene_expired(reply_context)
+                ):
+                    muted = reply_context["scene"]["muted"]
+                    status = "当前已开启免打扰。" if muted else "当前未开启免打扰。"
+                    grant.check(task_id, [])
+                    parts.append(status)
+                    yield frame("delta", {"block_id": block_id, "text": status})
+                    evidence.pop("当前场景", None)
                 for index, activity in enumerate(activities, 1):
                     card = {
                         "block_id": f"activity_{index}",
@@ -253,12 +317,15 @@ def stream_chat(
                 or Intent.REVIEW in decision.intents
                 or "健康概览" in question
             )
-            if clarification and not mixed:
+            if clarification:
                 grant.check(task_id, [])
                 parts.append(clarification)
                 yield frame("delta", {"block_id": block_id, "text": clarification})
             elif not cards or mixed:
-                messages = _reply_messages(body, state, decision, evidence, cards)
+                messages = _reply_messages(
+                    body | {"context": reply_context}, state, decision, evidence, cards
+                )
+                pending = []
                 async with aclosing(llm.stream(messages, max_tokens=4096)) as stream:
                     while True:
                         grant.check(task_id, [])
@@ -267,10 +334,24 @@ def stream_chat(
                         grant.check(task_id, [])
                         if event.metadata is not None:
                             break
+                        if limit and (
+                            mixed or parts or pending or not neutral_opening(event.delta)
+                        ):
+                            pending.append(event.delta)
+                            continue
                         parts.append(event.delta)
                         yield frame("delta", {"block_id": block_id, "text": event.delta})
+                if pending:
+                    # Claims and their numbers can span multiple model chunks.
+                    checked = checked_text(
+                        "".join(pending), needs, request, reply_context, evidence, bool(cards)
+                    )
+                    if checked:
+                        grant.check(task_id, [])
+                        parts.append(checked)
+                        yield frame("delta", {"block_id": block_id, "text": checked})
             if cards:
-                for part in _introduce(cards, bool(parts)):
+                for part in introduction(cards, bool(parts)):
                     grant.check(task_id, [])
                     parts.append(part)
                     yield frame("delta", {"block_id": block_id, "text": part})

@@ -95,7 +95,11 @@ async def test_app_owns_client_and_enables_text_streaming(env, keys, monkeypatch
         ) as http:
             response = await http.get("/internal/v1/capabilities", headers=headers())
             caps = response.json()["data"]
-            assert {k for k, v in caps["capabilities"].items() if v} == {"text_chat", "streaming"}
+            assert {k for k, v in caps["capabilities"].items() if v} == {
+                "text_chat",
+                "streaming",
+                "memory_extraction",
+            }
             assert caps["block_types"] == ["text"]
             assert caps["max_context_tokens"] > 1
             assert (await http.get("/internal/v1/health", headers=headers())).json()["data"][

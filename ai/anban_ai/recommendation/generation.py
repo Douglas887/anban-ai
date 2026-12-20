@@ -9,7 +9,7 @@ from ..errors import denied
 from ..llm.client import LLMClient
 from ..llm.errors import ModelError
 from ..security import TaskGrant
-from .features import clean, describe, durations
+from .features import clean, describe, duration_seconds
 
 # Keep room in the 32K context for the schema, reply and adapter's one repair.
 _MAX_INPUT_BYTES = 16_384
@@ -52,7 +52,12 @@ _SCHEMA = {
 def _content(text: str, field: str) -> str | list[str]:
     """Compare actions in order, allowing independent reasons to move."""
     text = clean(text)
-    text = re.sub(r"[一二两三四五六七八九十\d]{1,3}\s*分钟", "分钟", text)
+    # Keep each number bound to its clause even if the model reorders clauses.
+    text = re.sub(
+        r"(?<![一二两三四五六七八九十\d])[一二两三四五六七八九十\d]{1,3}\s*分钟",
+        lambda m: str(duration_seconds(m[0])[0] // 60) + "分钟",
+        text,
+    )
     text = re.sub(r"刚好|正好|这项活动|这个活动|只需要|只需|需要|用时|耗时", "", text)
     text = re.sub(r"不妨|可以|试试看|试试|尝试|一下|你|吧|呀|哦|呢|的", "", text)
     if field == "instructions":
@@ -61,7 +66,7 @@ def _content(text: str, field: str) -> str | list[str]:
         text = re.sub(r"(教室|宿舍|图书馆)里", r"\1", text)
         text = re.sub(r"拍下|拍摄", "拍", text)
         return re.sub(r"[\s,。.!、;:]+", "", text)
-    text = re.sub(r"(?:[可能]?在)?分钟(?:时限)?内(?:就?[能可])?完成", "分钟内完成", text)
+    text = re.sub(r"(?:[可能]?在)?(\d+分钟)(?:时限)?内(?:就?[能可])?完成", r"\1内完成", text)
     text = re.sub(r"本轮|这次", "本次", text)
     text = re.sub(r"匹配|契合", "符合", text)
     return sorted(s for s in re.split(r"[\s,。.!、;:]+(?:也|而且)?", text) if s)
@@ -75,7 +80,8 @@ def _grounded(activity: dict, edit: dict) -> bool:
         if not isinstance(text, str) or not text.strip():
             return False
         # A rationale can mention the requested time budget as well as actual duration.
-        if durations(text) != durations(activity[field]):
+        seconds = duration_seconds(text)
+        if seconds is None or seconds != duration_seconds(activity[field]):
             return False
         # Feature dictionaries alone cannot detect a new, unknown action or user claim.
         if _content(text, field) != _content(activity[field], field):

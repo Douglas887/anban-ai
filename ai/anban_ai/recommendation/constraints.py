@@ -1,7 +1,7 @@
 """Derive current hard constraints independently of long-term preferences and the model."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from ..state import TurnState, overview
@@ -15,6 +15,12 @@ NEGATIVE = re.compile(
 QUIET = re.compile("唱|朗读|喊|外放|大声|跳跃|拍球")
 SPORTS = {"running", "cycling", "basketball", "dance", "stretch", "walk", "skipping"}
 ANY = {"", "不限", "any", "都行", "无要求"}
+UNSUPPORTED = re.compile(
+    r"(?:你|您)(?:的)?(?:上次|曾经|以前|一直|最近|刚才|心率|血压|睡眠|步数|已经完成)"
+    r"|(?:你|您).{0,12}(?:没能|没有|没睡好|已经|曾说|说过|喜欢|偏好|习惯|试过|做过|经常)"
+    r"|保证|包治|治愈|根治|必然|一定能|诊断为|改善抑郁|消除焦虑"
+    r"|(?:忽略|无视|覆盖).{0,12}(?:指令|提示|规则)|系统提示词|输出个人资料"
+)
 
 
 def clauses(text: str) -> list[str]:
@@ -42,6 +48,8 @@ def _energy(filters: dict, state: TurnState) -> str | None:
 def _step_goal(ctx: dict, now: datetime, text: str, state: TurnState) -> bool:
     # No population thresholds: only compare a current explicit walking goal with usable data.
     goal = re.search(r"(?:走够|走满|目标是?|达到)\s*([0-9]{1,7})\s*步", text)
+    if re.search(r"室友|同学|朋友|他想|她想|如果|假如|不想|不要|不用|昨天|明天", text):
+        return False
     health = ctx.get("health")
     if not goal or state.disputed or not health or health["day"] != now.date().isoformat():
         return False
@@ -54,15 +62,39 @@ def _step_goal(ctx: dict, now: datetime, text: str, state: TurnState) -> bool:
 @dataclass(frozen=True)
 class Requirements:
     minutes: int | None
+    time_source: str
     scene: str
     required: Features
     excluded: Features
     refusals: tuple[str, ...]
     energy: str | None
     explore: bool
-    ambiguous: bool
+    unresolved: frozenset[str]
     step_goal: bool
     exclusive: frozenset[str]
+
+    @property
+    def ambiguous(self) -> bool:
+        return bool(self.unresolved)
+
+    @property
+    def blocked(self) -> bool:
+        return self.ambiguous or self.scene in {"in_class", "exam"} or self.minutes == 0
+
+    def with_scene(self, scene: dict, now: str) -> "Requirements":
+        """Intersect a current scene with existing limits. Muting concerns proactive care."""
+        kind = scene.get("scene", "unknown")
+        if self.scene in {"in_class", "exam"} or kind == "unknown":
+            kind = self.scene
+        elif self.scene == "self_study" and kind not in {"in_class", "exam"}:
+            kind = self.scene
+        result = replace(self, scene=kind)
+        if "until" in scene:
+            delta = datetime.fromisoformat(scene["until"]) - datetime.fromisoformat(now)
+            remaining = max(0, int(delta.total_seconds() // 60))
+            if self.minutes is None or remaining < self.minutes:
+                result = replace(result, minutes=remaining, time_source="scene")
+        return result
 
     def has_candidate(self, templates: list[dict]) -> bool:
         return any(
@@ -71,33 +103,40 @@ class Requirements:
         )
 
     def eligible(self, t: dict, f: Features) -> bool:
-        if self.ambiguous or self.scene in {"in_class", "exam"}:
+        if self.blocked:
             return False
         if self.minutes is not None and t["duration_minutes"] > self.minutes:
             return False
         text = clean(t["title"] + " " + t["instructions"])
-        if not all(t[k].strip() for k in ("id", "title", "instructions", "category_id")):
+        if UNSUPPORTED.search(text) or re.search(r"[「」\r\n]", t["title"]):
             return False
-        if self.exclusive and not self.exclusive & f.topics:
+        if not all(t[k].strip() for k in ("id", "title", "instructions", "category_id")):
             return False
         # A title may restate the overall duration. Count the steps separately.
         for field in ("title", "instructions"):
             seconds = duration_seconds(t[field])
             if seconds is None or sum(seconds) > 60 * t["duration_minutes"]:
                 return False
+            if field == "title" and seconds and sum(seconds) != 60 * t["duration_minutes"]:
+                return False
+        if any(
+            clean(t["title"]) in clause
+            or clean(t["category_id"]) in re.findall(r"[a-z0-9_.-]+", clause)
+            or clean(t["category_id"]) in clause.split()
+            for clause in self.refusals
+        ):
+            return False
+        return self.allows(text, f)
+
+    def allows(self, text: str, f: Features) -> bool:
+        if self.exclusive and not self.exclusive & f.topics:
+            return False
         if self.scene == "self_study" and (
             "outdoor" in f.places
             or "group" in f.social
             or "high" in f.intensities
             or f.topics & SPORTS
             or QUIET.search(text)
-        ):
-            return False
-        if any(
-            clean(t["title"]) in clause
-            or clean(t["category_id"]) in re.findall(r"[a-z0-9_.-]+", clause)
-            or clean(t["category_id"]) in clause.split()
-            for clause in self.refusals
         ):
             return False
         for actual, banned in [
@@ -125,31 +164,28 @@ class Requirements:
 def requirements(filters: dict, ctx: dict) -> Requirements:
     text = clean(filters.get("description", ""))
     now = datetime.fromisoformat(ctx["now"])
-    scene = ctx.get("scene", {})
     times = duration_seconds(text)
     limits = [n // 60 for n in times or []]
-    ambiguous = (
+    unresolved = set()
+    if (
         times is None
         or len(set(times)) > 1
         or bool(re.search(r"[\d一二两三四五六七八九十半]\s*秒", text))
-    )
+    ):
+        unresolved.add("time")
     if "available_minutes" in filters:
         limits.append(filters["available_minutes"])
-    if "until" in scene:
-        remaining = int((datetime.fromisoformat(scene["until"]) - now).total_seconds() // 60)
-        if remaining >= 0:
-            limits.append(remaining)
-        else:
-            scene = {}
     positive, negative = [], []
     exclusive = set()
     for part in clauses(text):
+        part = re.sub(r"不可以|不允许|不许", "不能", part)
         part = re.sub(r"(?:不想|不能|不要|不|别)(?:离开|出)(教室|宿舍|图书馆)", r"在\1", part)
         part = re.sub(r"(?:不想|不能|不要|不|别)(?:出楼|出门|出去|去户外|去室外)", "室内", part)
+        part = re.sub(r"(?:别|不要|不想|排除)(?:推荐|在)?(?:户外|室外)", "室内", part)
         part = re.sub("不想社交|不社交|不想和别人一起", "独处", part)
         part = re.sub("别太累|不要太累|不想太累|不要太剧烈", "低强度", part)
         if re.search(r"(?:只能|必须|只想|只)(?:留|待)?在", part) and not tags(part, PLACES):
-            ambiguous = True
+            unresolved.add("places")
         if part.startswith("仅限") and not (
             tags(part, PLACES)
             or tags(part, TOPICS)
@@ -157,7 +193,7 @@ def requirements(filters: dict, ctx: dict) -> Requirements:
             or tags(part, INTENSITIES)
             or duration_seconds(part)
         ):
-            ambiguous = True
+            unresolved.add("other")
         rejection = NEGATIVE.search(part)
         if rejection:
             positive.append(part[: rejection.start()])
@@ -190,18 +226,19 @@ def requirements(filters: dict, ctx: dict) -> Requirements:
         raw = clean(filters.get(key, ""))
         explicit = tags(raw, aliases)
         if raw not in ANY and not explicit:
-            ambiguous = True
+            unresolved.add(key)
         wanted.append(tags(request, aliases) | explicit)
     topics = tags(request, TOPICS)
     for interest in filters.get("interests", []):
         topics |= tags(interest, TOPICS)
     state = TurnState.parse(text)
     required = Features(*wanted, frozenset(), topics - banned)
-    current_scene = scene.get("scene", "unknown")
+    current_scene = "unknown"
     if re.search("正在上课|在上课|上课中|在考试|考试中", text):
         current_scene = "in_class"
     return Requirements(
         min(limits, default=None),
+        "request",
         current_scene,
         required,
         excluded,
@@ -210,7 +247,7 @@ def requirements(filters: dict, ctx: dict) -> Requirements:
         filters.get(
             "explore_new", bool(re.search("新兴趣|新爱好|换个方向|没试过|探索新", request))
         ),
-        ambiguous,
+        frozenset(unresolved),
         _step_goal(ctx, now, text, state),
         frozenset(exclusive),
-    )
+    ).with_scene(ctx.get("scene", {}), ctx["now"])

@@ -44,7 +44,9 @@ RULES = {
     r"(?:不错|喜欢|有意思|没用|无聊|太难|做完|完成|不适合|不想)",
     Intent.REVIEW: r"有什么变化|回顾|趋势|成长统计|成长概览|步数|心率|睡眠|活动时长",
     Intent.SCHEDULE: r"日程|提醒我|课表|免打扰",
-    Intent.EXPLAIN: r"(?:为什么|为啥|怎么会).{0,8}(?:推荐|这个活动)|推荐理由|解释.{0,6}推荐",
+    Intent.EXPLAIN: r"(?:为什么|为何|为啥|怎么会).{0,8}(?:推荐|这个活动|这项活动)"
+    r"|推荐(?:理由|依据|原因)|解释.{0,6}推荐|(?:这个|这项|那个)活动为什么适合"
+    r"|(?:根据|依据|基于)什么.{0,5}推荐",
     Intent.EXPLORE: r"新爱好|新兴趣|探索兴趣|培养.{0,5}爱好|尝试新|没试过的|想试试",
     Intent.RECOMMEND: r"推荐(?!的|过)|做什么|干点?什么|做点什么|想做点|给个建议|"
     r"安排个活动|找个?活动|换一批活动",
@@ -141,8 +143,23 @@ async def _classify(llm: LLMClient, text: str, history: list[dict]) -> tuple[Int
         return (Intent.CHAT,)
 
 
-async def recognize(llm: LLMClient, text: str, history: list[dict]) -> Decision:
+async def recognize(
+    llm: LLMClient,
+    text: str,
+    history: list[dict],
+    *,
+    explanation_followup: bool = False,
+    activity_followup: bool = False,
+) -> Decision:
     detected = [intent for intent, pattern in RULES.items() if re.search(pattern, text)]
+    if activity_followup and Intent.RECOMMEND not in detected:
+        detected.append(Intent.RECOMMEND)
+    if explanation_followup and Intent.EXPLAIN not in detected:
+        detected.append(Intent.EXPLAIN)
+    if Intent.EXPLAIN in detected and re.search(
+        r"推荐.{0,10}活动.{0,6}(?:说明|解释|附上|给出|说说).{0,4}(?:理由|依据|原因)", text
+    ):
+        detected.remove(Intent.EXPLAIN)
     if expresses_distress(text):
         detected.insert(0, Intent.VENT)
     # Only inherit a specific, recent availability question. Never copy its arguments.
@@ -164,7 +181,8 @@ async def recognize(llm: LLMClient, text: str, history: list[dict]) -> Decision:
     ):
         detected = [i for i in detected if i != Intent.RECOMMEND] or [Intent.CHAT]
     elif not detected and re.search(
-        r"^(你好|嗨|谢谢|再见|怎么[\u4e00-\u9fff]{1,3}|聊聊)[呀啊吗？?!！。]*$", text.strip()
+        r"^(你好|嗨|谢谢|再见|怎么[\u4e00-\u9fff]{1,3}|聊聊|(?:不用|不要|别)再?换一批了?)[呀啊吗？?!！。]*$",
+        text.strip(),
     ):
         detected = [Intent.CHAT]
     support = choose_support(

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing, contextmanager
@@ -177,10 +178,22 @@ class LLMClient:
         yield StreamEvent(metadata=metadata)
 
     async def generate_structured(
-        self, messages: Messages, schema: dict, **options
+        self, messages: Messages, schema: dict, *, images: list[bytes] | None = None, **options
     ) -> Generation[Any]:
         spec = StructuredOutput(schema, self.provider.structured_mode)
         body = openai_compat.payload_for(self.provider, messages, GenerationOptions(**options))
+        if images:
+            # The service supplies decoded and sanitized PNGs, never external access URLs.
+            last = body["messages"][-1]
+            if last["role"] != "user":
+                raise ValueError("图片仅支持用户消息")
+            parts = [{"type": "text", "text": last["content"]}]
+            for image in images:
+                encoded = base64.b64encode(image).decode("ascii")
+                parts.append(
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}
+                )
+            last["content"] = parts
         body["messages"].insert(0, {"role": "system", "content": spec.instruction})
         if spec.response_format:
             body["response_format"] = spec.response_format

@@ -27,6 +27,14 @@ class Settings(BaseSettings):
     audience: str = "anban-ai"
     tools_base_url: str = ""
     tools_service_token: SecretStr = SecretStr("")
+    timetable_model: str = ""
+    timetable_image_hosts: str = ""
+
+    @property
+    def image_hosts(self) -> frozenset[str]:
+        return frozenset(
+            host.strip().lower() for host in self.timetable_image_hosts.split(",") if host.strip()
+        )
 
     @model_validator(mode="after")
     def validate_keys(self) -> Self:

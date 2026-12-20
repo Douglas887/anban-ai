@@ -2,6 +2,7 @@
 
 import re
 from contextlib import aclosing
+from datetime import datetime
 
 from ..companion import Mode
 from ..contracts import SERVICE
@@ -11,23 +12,26 @@ from ..intent import NO_LOOKUP, Decision, Intent
 from ..llm.client import LLMClient
 from ..security import TaskGrant
 from ..tools import ToolsClient
-from .constraints import requirements
+from ..usage import Usage, request_text
 from .features import clean
 from .generation import personalize
 from .ranking import rank
+from .session import ACTIVITY_REQUEST, resolve
 
 TEMPLATES = "get_activity_templates"
 PREFERENCES = "get_user_preferences"
 FEEDBACK = "get_feedback_history"
 ACTIVITY = SERVICE.validator({"$ref": "#/components/schemas/Activity"})
-ACTIVITY_REQUEST = re.compile(
-    r"活动|新爱好|新兴趣|探索兴趣|做点什么|干点?什么|做什么|想做点|换换脑子|"
-    r"试试.{0,5}(?:摄影|速写|绘画|运动)|推荐.{0,10}(?:分钟|轻松|室内|户外)"
-)
+SCENE = "get_current_scene"
 
 
-def chat_limit(decision: Decision, text: str) -> int:
-    if decision.support.conversation_only or not ACTIVITY_REQUEST.search(text):
+def scene_expired(context: dict) -> bool:
+    until = context.get("scene", {}).get("until")
+    return bool(until and datetime.fromisoformat(until) <= datetime.fromisoformat(context["now"]))
+
+
+def chat_limit(decision: Decision, text: str, *, followup: bool = False) -> int:
+    if decision.support.conversation_only or not (followup or ACTIVITY_REQUEST.search(text)):
         return 0
     if "活动" not in text and re.search(
         r"推荐.{0,10}(电影|电视剧|小说|书籍|餐厅|歌曲|耳机|手机)|"
@@ -47,24 +51,38 @@ def chat_limit(decision: Decision, text: str) -> int:
     return 2
 
 
-def enrich_queries(
-    regular: list[Query], context: dict, filters: dict, ranking: dict
+def prepare_recommendation(
+    regular: list[Query],
+    context: dict,
+    filters: dict,
+    ranking: dict,
+    previous: list[str],
+    tools: ToolsClient | None,
 ) -> list[Query]:
     """One discovery and one shared three-call budget, even on mixed chat turns."""
-    allowed = context["tools"]
-    if NO_LOOKUP.search(filters.get("description", "")):
-        return regular
-    needs = requirements(filters, context)
-    if needs.ambiguous or needs.scene in {"in_class", "exam"} or needs.minutes == 0:
+    lookup = tools is not None and not NO_LOOKUP.search(filters.get("description", ""))
+    allowed = context["tools"] if lookup else []
+    if SCENE in allowed and scene_expired(context):
+        # An expired snapshot cannot veto a fresh one. Retrieval must succeed before ranking.
+        context = context | {"scene": {}}
+    needs = resolve(filters, context, previous)
+    ranking["requirements"] = needs
+    if not lookup or needs.blocked:
         return regular
     queries = []
+    if SCENE in allowed:
+        scene = next(
+            (q for q in regular if q.name == SCENE), Query(SCENE, "scene", {}, ranking_only=True)
+        )
+        queries.append(scene)
+        regular = [q for q in regular if q.name != SCENE]
+        ranking["scene_pending"] = True
     if ranking.get("templates"):
         if not needs.has_candidate(ranking["templates"]):
-            return regular
+            return queries + regular
     else:
         if TEMPLATES not in allowed:
-            return regular
-        ranking["requirements"] = needs
+            return queries + regular
         queries.append(
             Query(TEMPLATES, "templates", {"page": 1, "page_size": 20}, ranking_only=True)
         )
@@ -93,7 +111,11 @@ async def select_activities(
 ) -> list[dict]:
     task_id = context["task_id"]
     grant.check(task_id, [])
-    if not ranking.get("templates"):
+    if (
+        ranking.get("scene_pending")
+        or not ranking.get("templates")
+        or ranking["requirements"].blocked
+    ):
         return []
     if "preferences" in ranking and "preferences" not in context:
         context = context | {"preferences": ranking["preferences"]["interests"]}
@@ -105,6 +127,7 @@ async def select_activities(
             limit=limit,
             feedback=ranking.get("feedback"),
             history=history,
+            needs=ranking["requirements"],
         )
     except (ValueError, TypeError, OverflowError):
         raise bad_request() from None
@@ -122,9 +145,14 @@ async def recommend(
 ) -> list[dict]:
     context = body["context"]
     filters = body["filters"]
+    text = filters.get("description", "")
+    usage = Usage.parse(context, text)
+    context = usage.context(context)
+    if usage.restricted:
+        filters = filters | {"description": request_text(text)}
     ranking = {"templates": body["templates"]}
+    queries = prepare_recommendation([], context, filters, ranking, [], tools)
     if tools is not None:
-        queries = enrich_queries([], context, filters, ranking)
         try:
             async with aclosing(dispatch(queries, context, grant, tools, {}, ranking)) as progress:
                 async for _ in progress:

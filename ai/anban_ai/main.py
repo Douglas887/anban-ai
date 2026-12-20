@@ -1,7 +1,9 @@
+import asyncio
 import json
 import tomllib
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
+from time import time
 from uuid import uuid4
 
 import httpx
@@ -9,12 +11,16 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
+from . import care, timetable
 from .chat import MAX_CONTEXT_TOKENS, stream_chat, summarize
 from .contracts import PROTOCOL_VERSION, SERVICE
-from .errors import ServiceError, bad_request
+from .errors import ServiceError, bad_request, denied
+from .feedback import analyze
 from .llm.client import LLMClient
 from .llm.config import load_provider
+from .memory import candidates, conflicts
 from .recommendation.service import recommend
+from .schedules import parse_schedule
 from .security import Settings
 from .tools import ToolsClient
 
@@ -23,7 +29,9 @@ VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["
 BASE = "/internal/v1"
 
 
-def discovery_data(enabled: bool, tools_enabled: bool = False) -> dict:
+def discovery_data(
+    enabled: bool, tools_enabled: bool = False, timetable_enabled: bool = False
+) -> dict:
     return {
         f"{BASE}/health": {"status": "ready" if enabled else "degraded"},
         f"{BASE}/version": {"service_version": VERSION, "protocol_version": PROTOCOL_VERSION},
@@ -34,10 +42,10 @@ def discovery_data(enabled: bool, tools_enabled: bool = False) -> dict:
                 "streaming": enabled,
                 "image_understanding": False,
                 "tool_calling": enabled and tools_enabled,
-                "memory_extraction": False,
-                "timetable_recognition": False,
+                "memory_extraction": enabled,
+                "timetable_recognition": timetable_enabled,
             },
-            "max_images": 0,
+            "max_images": timetable.MAX_IMAGES if timetable_enabled else 0,
             "max_context_tokens": MAX_CONTEXT_TOKENS if enabled else 1,
             "block_types": (["text", "activity_card"] if tools_enabled else ["text"])
             if enabled
@@ -58,7 +66,10 @@ def response(data=None, *, status=200, code=0, message="success") -> JSONRespons
 def create_app() -> FastAPI:
     settings = Settings()
     provider = load_provider()
-    endpoints = discovery_data(provider is not None, bool(settings.tools_base_url))
+    timetable_enabled = bool(provider and settings.image_hosts and settings.timetable_model.strip())
+    endpoints = discovery_data(
+        provider is not None, bool(settings.tools_base_url), timetable_enabled
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -66,6 +77,12 @@ def create_app() -> FastAPI:
             app.state.llm = None
             if provider is not None:
                 app.state.llm = await stack.enter_async_context(LLMClient(provider))
+                if timetable_enabled:
+                    vision = provider.model_copy(update={"model": settings.timetable_model.strip()})
+                    app.state.vision = await stack.enter_async_context(LLMClient(vision))
+                    app.state.image_transport = await stack.enter_async_context(
+                        httpx.AsyncHTTPTransport(trust_env=False)
+                    )
                 if settings.tools_base_url:
                     app.state.tools_http = await stack.enter_async_context(
                         httpx.AsyncClient(
@@ -116,20 +133,74 @@ def create_app() -> FastAPI:
             raise ServiceError(422, 20003, "未注册的扩展任务类型")
         llm = request.app.state.llm
         if llm is not None:
-            if path in {f"{BASE}/chat", f"{BASE}/activities/recommend"}:
-                tools = None
-                if settings.tools_base_url and context["tools"]:
-                    tools = ToolsClient(
-                        request.app.state.tools_http,
-                        settings.tools_service_token.get_secret_value(),
-                        grant,
-                        context,
-                    )
-                if path == f"{BASE}/chat":
-                    return stream_chat(llm, body, grant, tools)
+            tools = None
+            if (
+                settings.tools_base_url
+                and context["tools"]
+                and path
+                in {
+                    f"{BASE}/chat",
+                    f"{BASE}/activities/recommend",
+                    f"{BASE}/care/evaluate",
+                    f"{BASE}/care/generate",
+                    f"{BASE}/memory/conflicts",
+                    f"{BASE}/schedules/parse",
+                }
+            ):
+                tools = ToolsClient(
+                    request.app.state.tools_http,
+                    settings.tools_service_token.get_secret_value(),
+                    grant,
+                    context,
+                )
+            if path == f"{BASE}/chat":
+                return stream_chat(llm, body, grant, tools)
+            if path == f"{BASE}/activities/recommend":
                 return response(await recommend(llm, body, grant, tools))
             if path == f"{BASE}/chat/summary":
                 return response(await summarize(llm, body, grant))
+            if path == f"{BASE}/timetable/recognize" and timetable_enabled:
+                try:
+                    async with asyncio.timeout(grant.exp - time()):
+                        data = await timetable.recognize(
+                            body,
+                            grant,
+                            app.state.vision,
+                            app.state.image_transport,
+                            settings.image_hosts,
+                        )
+                except TimeoutError:
+                    raise denied() from None
+                grant.check(context["task_id"], [])
+                return response(data, status=202)
+            if path in {
+                f"{BASE}/care/evaluate",
+                f"{BASE}/care/generate",
+                f"{BASE}/feedback/analyze",
+                f"{BASE}/memory/extract",
+                f"{BASE}/memory/conflicts",
+                f"{BASE}/schedules/parse",
+            }:
+                try:
+                    async with asyncio.timeout(grant.exp - time()):
+                        if path == f"{BASE}/care/evaluate":
+                            data = await care.evaluate(context, body["trigger"], grant, tools)
+                        elif path == f"{BASE}/care/generate":
+                            data = await care.generate(
+                                llm, context, body["reason_code"], grant, tools
+                            )
+                        elif path == f"{BASE}/feedback/analyze":
+                            data = await analyze(llm, context, body["feedback"])
+                        elif path == f"{BASE}/memory/extract":
+                            data = candidates(body["turns"], context)
+                        elif path == f"{BASE}/schedules/parse":
+                            data = await parse_schedule(context, body["text"], grant, tools)
+                        else:
+                            data = await conflicts(context, body["proposal"], tools)
+                except TimeoutError:
+                    raise denied() from None
+                grant.check(context["task_id"], [])
+                return response(data)
         raise ServiceError(503, 20001, "AI 能力暂不可用")
 
     for path, methods in SERVICE.paths.items():

@@ -2,12 +2,14 @@
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
 from statistics import mean
 
-from .constraints import NEGATIVE, Requirements, clauses, requirements
+from ..usage import Usage, request_text
+from .constraints import Requirements, clauses
+from .evidence import REJECTED, UNATTRIBUTED, Fact, Profile, facts_for, profile
 from .features import Features, clean, describe, tags
 from .rules import RELATED, TOPICS, WEIGHTS
+from .session import previous_requests, resolve
 
 
 @dataclass(frozen=True)
@@ -16,7 +18,11 @@ class Ranked:
     activity: dict
     features: Features
     parts: dict[str, float]
-    reasons: tuple[str, ...]
+    facts: tuple[Fact, ...]
+
+    @property
+    def reasons(self) -> tuple[str, ...]:
+        return tuple(f.text for f in self.facts)
 
     @property
     def score(self) -> float:
@@ -30,56 +36,32 @@ def _affinity(topic: str, features: Features) -> float:
     return 0.5 if any(topic in cluster and cluster & features.topics for cluster in RELATED) else 0
 
 
-def _preferences(ctx: dict, filters: dict, scene: str) -> tuple[set, set, set]:
-    now = datetime.fromisoformat(ctx["now"])
-    preferences = [*ctx.get("preferences", []), *filters.get("interests", [])]
-    for memory in ctx.get("memories", []):
-        if memory["status"] != "active" or datetime.fromisoformat(memory["confirmed_at"]) > now:
-            continue
-        if memory.get("valid_until") and datetime.fromisoformat(memory["valid_until"]) <= now:
-            continue
-        preferences.append(memory["content"])
-    interests, avoided, places = set(), set(), set()
-    for line in preferences:
-        for part in clauses(line):
-            if "课间" in part and scene != "class_break":
-                continue
-            part = re.sub("不想出楼|不出楼|不出门|不去户外|不想去户外", "室内", part)
-            features = describe(part, "")
-            if NEGATIVE.search(part):
-                avoided.update(features.topics)
-            else:
-                interests.update(features.topics)
-                places.update(features.places)
-    return interests - avoided, avoided, places
-
-
 def _opinions(
     feedback: list[dict], history: list[dict], titles: set[str]
-) -> list[tuple[str, float]]:
+) -> list[tuple[str, float, str]]:
     statements = [
-        item["entry"].get("text", "")
+        (item["entry"].get("text", ""), "feedback")
         for item in feedback
         if item["entry"].get("allow_personalization") is True
     ]
-    statements.extend(t["text"] for t in history if t["role"] == "user")
+    statements.extend((t["text"], "history") for t in history if t["role"] == "user")
     results = []
-    for line in statements:
-        if re.search(r"如果|要是|假如|[?？]|室友|同学|朋友|别人|他喜欢|她喜欢|你喜欢|是否", line):
+    for line, source in statements:
+        if UNATTRIBUTED.search(line):
             continue
         for part in clauses(line):
             explicit = [name for name in titles if name in part]
             topics = tags(part, TOPICS)
             if len(explicit) > 1 or len(topics) > 1 or not (explicit or topics):
                 continue
-            if re.search("不太?喜欢|没意思|讨厌|不适合|太难|没用", part):
+            if REJECTED.search(part) or re.search("不太?喜欢|没意思|讨厌|不适合|太难|没用", part):
                 vote = 0
             elif re.search("喜欢|很投入|有意思|很享受|不错|很有趣|很满意", part):
                 vote = 1
             else:
                 continue
             target = "title:" + explicit[0] if explicit else "topic:" + next(iter(topics))
-            results.append((target, vote))
+            results.append((target, vote, source))
     return results
 
 
@@ -98,13 +80,13 @@ def _evaluate(
     t: dict,
     f: Features,
     req: Requirements,
-    preferences: tuple,
+    preferences: Profile,
     opinions: list,
     recent: str,
 ) -> Ranked:
-    interests, avoided, places = preferences
+    interests, avoided, places = preferences.topics, preferences.avoided, preferences.places.keys()
     parts = {}
-    reasons = []
+    positive = set()
     title = clean(t["title"])
     duration = t["duration_minutes"]
     goals = req.required.topics
@@ -113,28 +95,19 @@ def _evaluate(
         needs.append(float("walk" in f.topics))
     if needs:
         parts["need"] = mean(needs)
-        if parts["need"] == 1:
-            reasons.append("符合你本轮指定的活动方向。")
     affinity = [_affinity(k, f) for k in sorted(interests)]
     direction = {1: "familiar", 0.5: "related", 0: "discovery"}[max(affinity, default=0)]
     if affinity or places or avoided:
         matches = list(affinity)
         if places:
             matches.append(float(places <= f.places))
-            if places <= f.places and "indoor" in places:
-                reasons.append("符合你偏好的室内场景。")
         if avoided:
             matches.append(0 if avoided & f.topics else 0.5)
         parts["interest"] = mean(matches)
-        if direction == "familiar":
-            reasons.append("匹配已提供的兴趣方向。")
     if req.energy:
         parts["energy"] = _energy_fit(req.energy, f)
-        if req.energy == "low" and f.intensities == {"low"}:
-            reasons.append("活动强度较低。")
     if req.minutes:
         parts["time"] = 0.5 + 0.5 * (duration / req.minutes)
-        reasons.append(f"可在{req.minutes}分钟的时限内完成。")
     if req.scene != "unknown" or req.required.places or req.required.social:
         fit = 0.5
         if req.required.places or req.required.social or req.scene == "self_study":
@@ -144,26 +117,25 @@ def _evaluate(
         parts["scene"] = fit
     if opinions:
         targets = {"title:" + title} | {"topic:" + topic for topic in f.topics}
-        votes = [vote for key, vote in opinions if key in targets]
+        votes = [vote for key, vote, _ in opinions if key in targets]
         parts["feedback"] = mean(votes) if votes else 0.5
         if votes and parts["feedback"] == 1:
-            reasons.append("与你明确表示喜欢的活动相符。")
+            positive = {source for key, _, source in opinions if key in targets}
     if interests or req.explore or recent:
         fresh = {"familiar": 1, "related": 0.5, "discovery": 0}[direction] if interests else 1
         if req.explore:
             fresh = {"familiar": 0, "related": 0.5, "discovery": 1}[direction]
         parts["novelty"] = 0 if title in recent else fresh
-    if not reasons:
-        reasons.append(f"这项活动预计需要{duration}分钟，可按自己的节奏尝试。")
+    facts = facts_for(duration, f, req, preferences, positive)
     activity = {k: t[k] for k in ("title", "instructions", "duration_minutes", "category_id")}
-    activity.update(direction=direction, rationale="".join(reasons[:2]))
+    activity.update(direction=direction, rationale="".join(fact.text for fact in facts))
     if len(f.intensities) == 1:
         activity["intensity"] = next(iter(f.intensities))
     if len(f.places & {"indoor", "outdoor"}) == 1:
         activity["scene"] = "indoor" if "indoor" in f.places else "outdoor"
     if f.materials:
         activity["materials"] = sorted(f.materials)
-    return Ranked(t["id"], activity, f, parts, tuple(reasons))
+    return Ranked(t["id"], activity, f, parts, facts)
 
 
 def _similarity(a: Ranked, b: Ranked) -> float:
@@ -180,9 +152,21 @@ def rank(
     limit: int = 3,
     feedback: list[dict] | None = None,
     history: list[dict] | None = None,
+    needs: Requirements | None = None,
 ) -> list[Ranked]:
-    req = requirements(filters, context)
-    prefs = _preferences(context, filters, req.scene)
+    text = filters.get("description", "")
+    usage = Usage.parse(context, text, history)
+    previous = []
+    if needs is None and not usage.sources & {"history", "all"}:
+        previous = previous_requests(history or [], text)
+    if usage.restricted:
+        context = usage.context(context)
+        history = []
+        filters = filters | {"description": request_text(text)}
+        if usage.feedback:
+            feedback = []
+    req = needs or resolve(filters, context, previous)
+    prefs = profile(context, filters, req.scene)
     turns = (history or [])[-12:]
     eligible_templates = []
     seen_ids = set()

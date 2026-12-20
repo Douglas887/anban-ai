@@ -231,11 +231,11 @@ async def dispatch(
 
     permitted = [q for q in pending if q.name in available]
     for query in permitted[:MAX_CALLS]:
-        if query.ranking_only and (
-            ranking is None
-            or (query.name != "get_activity_templates" and not ranking.get("templates"))
-        ):
-            continue
+        if query.ranking_only and query.name != "get_current_scene":
+            if ranking is None or ranking.get("scene_pending") or ranking["requirements"].blocked:
+                continue
+            if query.name != "get_activity_templates" and not ranking.get("templates"):
+                continue
         grant.check(context["task_id"], [query.name])
         progress = {"tool_name": query.name, "call_id": uuid4().hex}
         yield "tool_start", progress
@@ -246,6 +246,11 @@ async def dispatch(
             size_limit = 65536 if query.ranking_only else 4096
             if len(json.dumps(data, ensure_ascii=False, allow_nan=False).encode()) > size_limit:
                 raise unavailable()
+            if query.name == "get_current_scene" and ranking and ranking.get("scene_pending"):
+                needs = ranking["requirements"].with_scene(data, context["now"])
+                ranking.update(requirements=needs, scene=data, scene_pending=False)
+                if ranking.get("templates") and not needs.has_candidate(ranking["templates"]):
+                    ranking["templates"] = []
             if query.ranking_only:
                 if query.name == "get_activity_templates" and not ranking[
                     "requirements"

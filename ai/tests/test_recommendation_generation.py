@@ -210,3 +210,9 @@ async def test_expiry_during_generation_also_blocks_fallback(grant, monkeypatch,
     with pytest.raises(ServiceError) as denied:
         await generate(llm, grant)
     assert denied.value.status == 403
+
+
+async def test_budget_and_duration_cannot_trade_places(grant):
+    original = PHOTO | {"rationale": "预计用时3分钟。在5分钟的时限内可以完成。"}
+    edit = PHOTO_EDIT | {"rationale": "在3分钟的时限内可以完成。预计用时5分钟。"}
+    assert await generate(model(edit), grant, [original]) == [original]
