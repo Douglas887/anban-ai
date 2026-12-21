@@ -361,3 +361,177 @@ async def test_calibration_update_expires_during_composition(api, monkeypatch):
     api.results[T03] = HEALTH | {"values": [VALUE | {"synced_at": "2026-12-16T09:25:02+08:00"}]}
     await api.post(reason="health_check_in", ctx={"tools": [T03]}, status=409)
     assert api.model.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "hour,send",
+    [(22, False), (23, False), (0, False), (6, False), (7, True), (12, True), (21, True)],
+)
+async def test_enhanced_care_local_quiet_window(api, hour, send):
+    ctx = {
+        "now": f"2026-12-16T{hour:02}:00:00+08:00",
+        "preferences": ["晚上十点到早上七点不要打扰我"],
+    }
+    scene = {"scene": "free_time", "muted": False}
+    decision = await api.post("action_due", scene=scene, ctx=ctx)
+    assert decision["send"] is send
+    if not send:
+        assert decision["reason_code"] == "declined"
+        assert await api.post(reason="action_follow_up", scene=scene, ctx=ctx, status=409) == 90004
+        assert not api.model.called
+
+
+@pytest.mark.parametrize(
+    "preference,trigger,scene,send",
+    [
+        ("课间别打扰我", "action_due", "lunch_break", True),
+        ("午休不想收关怀", "class_break", "class_break", True),
+        ("课间不要主动关怀", "class_break", "class_break", False),
+        ("只在午休时主动关怀", "class_break", "class_break", False),
+        ("别给我发健康提醒", "health_update", "class_break", False),
+        ("别给我发健康提醒", "action_due", "class_break", True),
+        ("关闭行动回访", "action_due", "free_time", False),
+        ("不想被追问行动体验", "action_due", "free_time", False),
+        ("免打扰 23:00-08:00", "class_break", "class_break", True),
+        ("每天9:30到10:30免打扰", "class_break", "class_break", False),
+        ("关闭关怀，课间喜欢摄影", "class_break", "class_break", False),
+    ],
+)
+async def test_enhanced_care_decline_scope(api, preference, trigger, scene, send):
+    ctx = {"memories": [MEMORY | {"content": preference, "category": "other"}], "health": HEALTH}
+    result = await api.post(trigger, scene=SCENE | {"scene": scene}, ctx=ctx)
+    assert result["send"] is send
+    assert not api.model.called and not api.reads
+
+
+@pytest.mark.parametrize("reason", ["health_check_in", "break_check_in", "action_follow_up"])
+async def test_enhanced_care_quiet_style(api, reason):
+    ctx = {"health": HEALTH, "preferences": ["不要追问我", "简短一点", "喜欢摄影"]}
+    result = await api.post(reason=reason, ctx=ctx)
+    answer = result["blocks"][0]["data"]["text"]
+    options = api.model.await_args.args[1]["properties"]
+    for start in options["opening"]["enum"]:
+        for end in options["invitation"]["enum"]:
+            assert "？" not in start + end and "?" not in start + end
+            assert len(start + end) <= 40
+    assert "不要追问我" not in api.prompts[0] and len(answer) <= 40
+
+
+@pytest.mark.parametrize("reason", ["health_check_in", "action_follow_up"])
+async def test_enhanced_care_optional_topic_not_an_action_claim(api, reason):
+    ctx = {"health": HEALTH, "memories": [MEMORY]}
+    result = await api.post(reason=reason, ctx=ctx)
+    text = result["blocks"][0]["data"]["text"]
+    assert "摄影" in text and "private-" not in str(api.prompts)
+    assert all(s not in text for s in ("拍完", "完成了", "达标", "坚持了", "步数", "4321"))
+    ctx["preferences"] = ["不要使用我的兴趣偏好"]
+    await api.post(reason=reason, ctx=ctx)
+    assert "摄影" not in api.prompts[-1]
+
+
+async def test_enhanced_care_short_window_and_new_scene(api):
+    scene = SCENE | {"until": "2026-12-16T09:43:00+08:00"}
+    result = await api.post(reason="break_check_in", scene=scene, ctx={"preferences": ["喜欢摄影"]})
+    text = result["blocks"][0]["data"]["text"]
+    assert "不用" in text and "？" not in text and "摄影" not in str(api.prompts)
+    await api.post(reason="action_follow_up", scene={"scene": "lunch_break", "muted": False})
+    assert "午休" in api.prompts[-1]
+    await api.post(
+        reason="health_check_in",
+        scene={"scene": "classes_finished", "muted": False},
+        ctx={"health": HEALTH},
+    )
+    assert "课后" in api.prompts[-1]
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"muted": True},
+        {"scene": "exam"},
+        {"scene": "in_class"},
+        {"until": "2026-12-16T09:41:00+08:00"},
+        {"scene": "personal_event"},
+    ],
+)
+async def test_enhanced_care_final_scene_check(api, changed):
+    original = api.model.side_effect
+
+    def during_generation(*args, **kwargs):
+        api.results[T10] = SCENE | changed
+        return original(*args, **kwargs)
+
+    api.model.side_effect = during_generation
+    assert await api.post(reason="break_check_in", ctx={"tools": [T10]}, status=409) == 90004
+    assert api.reads == [(T10, {}), (T10, {})] and api.discoveries == 1
+
+
+async def test_enhanced_care_final_scene_revocation(api):
+    original = api.model.side_effect
+
+    def during_generation(*args, **kwargs):
+        api.results[T10] = 403
+        return original(*args, **kwargs)
+
+    api.model.side_effect = during_generation
+    assert await api.post(reason="health_check_in", ctx={"tools": [T10, T03]}, status=403) == 20002
+    assert [name for name, _ in api.reads] == [T10, T03, T10]
+
+
+async def test_enhanced_care_after_quiet_boundary(api, monkeypatch):
+    from anban_ai import care
+
+    clock = [asyncio.get_running_loop().time()]
+    monkeypatch.setattr(care, "monotonic", lambda: clock[0])
+    original = api.model.side_effect
+
+    def slow(*args, **kwargs):
+        clock[0] += 5
+        return original(*args, **kwargs)
+
+    api.model.side_effect = slow
+    ctx = {"preferences": ["免打扰 09:40-10:30"], "now": "2026-12-16T09:39:58+08:00"}
+    assert await api.post(reason="break_check_in", ctx=ctx, status=409) == 90004
+    assert api.model.await_count == 1
+
+
+async def test_enhanced_care_decline_after_scene_lookup(api):
+    ctx = {"preferences": ["午休别打扰"], "tools": [T10, T03]}
+    api.results[T10] = {"scene": "lunch_break", "muted": False}
+    assert await api.post("health_update", ctx=ctx, scene=None) == dict(
+        send=False, reason_code="declined"
+    )
+    assert api.reads == [(T10, {})] and not api.model.called
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["不要参考我的手环数据", "不要使用我的健康数据", "不要使用我的步数", "不要使用我的个人信息"],
+)
+async def test_enhanced_care_does_not_consult_declined_health_sources(api, source):
+    for ctx in [{"tools": [T03]}, {"health": HEALTH}]:
+        ctx["preferences"] = [source]
+        assert not (await api.post("health_update", ctx=ctx))["send"]
+        assert await api.post(reason="health_check_in", ctx=ctx, status=409) == 90004
+    assert not api.model.called and not api.reads
+
+
+async def test_enhanced_care_cannot_relax_first_scene_window(api):
+    api.results[T10] = SCENE | {"until": "2026-12-16T10:10:00+08:00"}
+    await api.post(
+        reason="break_check_in",
+        scene=SCENE | {"until": "2026-12-16T09:43:00+08:00"},
+        ctx={"tools": [T10]},
+    )
+    assert "不用急着回我" in api.prompts[0] and "？" not in api.prompts[0]
+
+
+async def test_enhanced_care_source_scope_negative_memory_and_expiration(api):
+    ctx = {"memories": [MEMORY | {"content": "课间喜欢拍照"}]}
+    await api.post(reason="action_follow_up", ctx=ctx, scene=SCENE | {"scene": "lunch_break"})
+    assert "摄影" not in api.prompts[-1]
+    for negative in ("不要用我的记忆", "我不想聊摄影", "不喜欢拍照"):
+        await api.post(reason="action_follow_up", ctx=ctx | {"preferences": [negative]})
+        assert "摄影" not in api.prompts[-1]
+    muted = MEMORY | {"content": "不要打扰", "valid_until": "2026-12-16T09:39:59+08:00"}
+    assert (await api.post(ctx={"memories": [muted]}))["send"]
