@@ -2,7 +2,7 @@
 
 [数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。顶部分别标明当前物理关系，后续分域图保留原候选设计。
 
-API01–09基础已建65张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用、日程变更记录和生成流事件共五表用于恢复及一致性，真实华为、识别器、生产AI与COS仍未接入。
+API01–10基础已建71张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用、日程变更记录和生成流事件共五表用于恢复及一致性；生产关怀触发源、推送渠道、真实华为、识别器、生产AI与COS仍未接入。
 
 ```mermaid
 erDiagram
@@ -120,6 +120,22 @@ erDiagram
     user_feedback ||--o| feedback_analysis : feedback_id
     messages o|--o{ feedback_analysis : followup_message_id
     user_feedback o|--o{ memory_candidates : feedback_id
+```
+
+第十迁移的D10物理关系如下。通知按本人/事件唯一，关怀通知按任务唯一；推送绑定同时关联登录设备与会话，投递尝试记录绑定代次。任务的可信来源、生成任务care_refs是服务端复核的引用，不绘制成不存在的跨表外键。
+
+```mermaid
+erDiagram
+    users ||--o{ care_tasks : user_id
+    care_rules ||--o{ care_tasks : rule_id
+    care_tasks ||--o{ care_decision_logs : task_id
+    users ||--o{ notifications : user_id
+    care_tasks o|--o| notifications : care_task_id
+    messages o|--o{ notifications : message_id
+    user_devices ||--o{ push_devices : device_id
+    user_sessions ||--o{ push_devices : session_id
+    notifications ||--o{ notification_deliveries : notification_id
+    push_devices ||--o{ notification_deliveries : push_device_id
 ```
 
 ```mermaid

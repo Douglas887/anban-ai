@@ -1,3 +1,4 @@
+import {CareService} from '../notifications/care';
 import {FeedbackService} from '../feedback/service';
 import {MemoryService} from '../memory/service';
 import {Prisma,PrismaClient} from '@prisma/client';
@@ -16,7 +17,7 @@ const terminalStates=['completed','failed','cancelled'];
 export class ChatService{
  readonly access:ChatAccess;
  readonly runner:GenerationRunner;
- constructor(readonly db:PrismaClient,auth:AuthService,readonly redis:Redis,provider?:ChatProvider,readonly clock=()=>new Date(),readonly imageAccess?:(actor:Actor,id:string)=>Promise<{url:string;expires_at:string}>,readonly memory?:MemoryService,readonly feedback?:FeedbackService){this.access=new ChatAccess(db,auth);this.runner=new GenerationRunner(this,provider);}
+ constructor(readonly db:PrismaClient,auth:AuthService,readonly redis:Redis,provider?:ChatProvider,readonly clock=()=>new Date(),readonly imageAccess?:(actor:Actor,id:string)=>Promise<{url:string;expires_at:string}>,readonly memory?:MemoryService,readonly feedback?:FeedbackService,readonly care?:CareService){this.access=new ChatAccess(db,auth);this.runner=new GenerationRunner(this,provider);}
  async list(token:string,q:{cursor?:string;limit:number}){
   const actor=await this.access.auth.authorize(token);await this.access.user(actor.id,async tx=>{
    await tx.conversations.upsert({where:{main_owner_id:actor.id},create:{id:randomUUID(),user_id:actor.id,main_owner_id:actor.id,kind:'main'},update:{}});
@@ -32,11 +33,13 @@ export class ChatService{
  async rename(token:string,id:string,input:{title:string;version:number},key:string){return this.access.mutate(token,'chat.rename',key,{id,...input},async(tx,user)=>{const row=await this.own(tx,user,id);if(row.kind==='main')throw new ApiError(409,15005,'主对话不能重命名');if(row.version!==input.version)return changed();const updated=await tx.conversations.update({where:{id},data:{title:input.title,version:{increment:1}}});return {conversation_id:id,data:this.topic(updated)};});}
  create(token:string,input:{title:string},key:string){return this.access.mutate(token,'chat.create',key,input,async(tx,user)=>{if(await tx.conversations.count({where:{user_id:user,kind:'topic',deleted_at:null}})>=100)throw new ApiError(422,15006,'主题数量超过上限');const row=await tx.conversations.create({data:{id:randomUUID(),user_id:user,kind:'topic',title:input.title}});return {data:this.topic(row),conversation_id:row.id};});}
  private checkVersion(actual:number,expected:number){if(actual!==expected||actual>=2147483647)return changed();}
- messageView(r:MessageRow){return {id:r.id,seq:r.seq,sender:r.sender,status:r.status,...(r.body!==null?{text:r.body}:{}),...(r.blocks?{blocks:r.blocks}:{}),...(r.attachments.length?{file_ids:[...r.attachments].sort((a,b)=>a.position-b.position).map(a=>a.file_id)}:{}),...(r.parent_message_id?{parent_message_id:r.parent_message_id,version_no:r.version_no,is_selected:r.is_selected}:{}),version:r.version};}
+ messageView(r:MessageRow){return {id:r.id,...(r.read_at?{read_at:r.read_at.toISOString()}:{}),seq:r.seq,sender:r.sender,status:r.status,...(r.body!==null?{text:r.body}:{}),...(r.blocks?{blocks:r.blocks}:{}),...(r.attachments.length?{file_ids:[...r.attachments].sort((a,b)=>a.position-b.position).map(a=>a.file_id)}:{}),...(r.parent_message_id?{parent_message_id:r.parent_message_id,version_no:r.version_no,is_selected:r.is_selected}:{}),version:r.version};}
  async ownMessage(tx:Tx,user:string,id:string){const row=await tx.messages.findFirst({where:{id,deleted_at:null,conversation:{user_id:user,deleted_at:null}},include:{attachments:true}});return row??missing();}
  async rawTask(tx:Tx,user:string,id:string){const task=await tx.ai_generation_tasks.findFirst({where:{id,conversation:{user_id:user,deleted_at:null},input:{deleted_at:null}},include:{conversation:true,input:true,result:{include:{attachments:true}}}});if(!task||task.input.version!==task.input_version||!task.result||task.result.deleted_at)return missing();return task;}
+ async careRefsValid(tx:Tx,user:string,refs:unknown){if(refs===null||refs===undefined)return true;if(!Array.isArray(refs))return false;if(!refs.length)return true;return !!this.care&&await this.care.verifyRefs(tx,user,refs);}
  async verifyTask(tx:Tx,user:string,task:Awaited<ReturnType<ChatService['rawTask']>>){
   await this.access.verify(tx,{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id});
+  if(!await this.careRefsValid(tx,user,task.care_refs))return changed();
   if(this.feedback&&task.feedback_version!==null&&task.feedback_enabled!==null)await this.feedback.verify(tx,user,task.feedback_version,task.feedback_enabled);
   if(this.memory&&task.memory_version!==null)await this.memory.verifyGeneration(tx,user,task.memory_version,task.memory_valid_until);
   if(task.conversation.content_epoch!==task.conversation_epoch||task.input.version!==task.input_version||task.input.deleted_at||task.conversation.deleted_at)return changed();

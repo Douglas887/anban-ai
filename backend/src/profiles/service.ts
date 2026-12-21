@@ -1,3 +1,4 @@
+import {careView} from '../notifications/service';
 import {FeedbackService} from '../feedback/service';
 import {createHash,randomUUID} from 'node:crypto';
 import {Prisma,PrismaClient} from '@prisma/client';
@@ -55,7 +56,7 @@ export class ProfileService {
  private async settings(tx:Tx,id:string){
   const row=await tx.user_settings.findUnique({where:{user_id:id}});
   return {timezone:row?.timezone??'Asia/Shanghai',preview:row?.preview??'summary',push_enabled:row?.push_enabled??false,feedback_use:row?.feedback_use??false,
-   care:visible({enabled:row?.care_enabled??false,types:row?.care_types??[],daily_limit:row?.daily_limit??3,min_gap_min:row?.min_gap_min??120,quiet_start:row?row.quiet_start:'23:00',quiet_end:row?row.quiet_end:'07:00',paused_until:row?.paused_until?.toISOString()})};
+   care:careView(row)};
  }
  private async selected(tx:Tx,id:string,kind:'interests'|'goals'){
   if(kind==='interests')return (await tx.user_interests.findMany({where:{user_id:id},include:{interest:{include:{category:true}}},orderBy:{normalized_name:'asc'}})).map(x=>visible({id:x.interest_id??x.id,name:x.interest?.name??x.custom_name!,category:x.interest?.category.name}));

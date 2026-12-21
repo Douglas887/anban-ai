@@ -1,3 +1,5 @@
+import {NotificationService} from './notifications/service';
+import {NotificationController} from './notifications/controller';
 import {FeedbackService} from './feedback/service';
 import {FeedbackController} from './feedback/controller';
 import {ActivityService} from './activity/service';
@@ -56,8 +58,8 @@ export function configure(app:INestApplication){
  app.useGlobalInterceptors({intercept:(context,next)=>next.handle().pipe(map(data=>({code:0,message:'success',data,request_id:context.switchToHttp().getRequest().requestId})))});
  app.enableShutdownHooks();
 }
-export function createModule(service:AuthService,profiles?:ProfileService,huawei?:HuaweiService,health?:HealthService,calendar?:CalendarService,chat?:ChatService,files?:FileService,memory?:MemoryService,activity?:ActivityService,feedback?:FeedbackService){
- @Module({controllers:[AuthController,...(feedback?[FeedbackController]:[]),...(activity?[ActivityController]:[]),...(memory?[MemoryController]:[]),...(profiles?[ProfileController]:[]),...(huawei?[HuaweiController]:[]),...(health?[HealthController]:[]),...(calendar?[CalendarController]:[]),...(chat?[ChatController]:[]),...(files?[FileController]:[])],providers:[...(feedback?[{provide:FeedbackService,useValue:feedback}]:[]),...(activity?[{provide:ActivityService,useValue:activity}]:[]),...(memory?[{provide:MemoryService,useValue:memory}]:[]),{provide:AuthService,useValue:service},...(profiles?[{provide:ProfileService,useValue:profiles}]:[]),...(huawei?[{provide:HuaweiService,useValue:huawei}]:[]),...(health?[{provide:HealthService,useValue:health}]:[]),...(calendar?[{provide:CalendarService,useValue:calendar}]:[]),...(chat?[{provide:ChatService,useValue:chat}]:[]),...(files?[{provide:FileService,useValue:files}]:[])]})
+export function createModule(service:AuthService,profiles?:ProfileService,huawei?:HuaweiService,health?:HealthService,calendar?:CalendarService,chat?:ChatService,files?:FileService,memory?:MemoryService,activity?:ActivityService,feedback?:FeedbackService,notifications?:NotificationService){
+ @Module({controllers:[AuthController,...(notifications?[NotificationController]:[]),...(feedback?[FeedbackController]:[]),...(activity?[ActivityController]:[]),...(memory?[MemoryController]:[]),...(profiles?[ProfileController]:[]),...(huawei?[HuaweiController]:[]),...(health?[HealthController]:[]),...(calendar?[CalendarController]:[]),...(chat?[ChatController]:[]),...(files?[FileController]:[])],providers:[...(notifications?[{provide:NotificationService,useValue:notifications}]:[]),...(feedback?[{provide:FeedbackService,useValue:feedback}]:[]),...(activity?[{provide:ActivityService,useValue:activity}]:[]),...(memory?[{provide:MemoryService,useValue:memory}]:[]),{provide:AuthService,useValue:service},...(profiles?[{provide:ProfileService,useValue:profiles}]:[]),...(huawei?[{provide:HuaweiService,useValue:huawei}]:[]),...(health?[{provide:HealthService,useValue:health}]:[]),...(calendar?[{provide:CalendarService,useValue:calendar}]:[]),...(chat?[{provide:ChatService,useValue:chat}]:[]),...(files?[{provide:FileService,useValue:files}]:[])]})
  class AppModule{}
  return AppModule;
 }

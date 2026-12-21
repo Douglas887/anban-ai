@@ -1143,7 +1143,7 @@ components:
       additionalProperties: false
       properties:
         send: {type: boolean}
-        reason_code: {type: string}
+        reason_code: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-zA-Z0-9_]{1,48}$', description: 简短原因码，不放用户正文或模型上下文}
       required:
         - send
         - reason_code

@@ -6,6 +6,8 @@ datasource db {
  url = env("DATABASE_URL")
 }
 model users {
+ care_tasks care_tasks[]
+ notifications notifications[]
  id String @id @db.VarChar(36)
  public_id String @unique @db.VarChar(36)
  username String @unique @db.VarChar(32)
@@ -63,6 +65,7 @@ model user_roles {
  @@index([role_id])
 }
 model user_devices {
+ push_devices push_devices[]
  id String @id @db.VarChar(36)
  user_id String @db.VarChar(36)
  installation_key String @db.VarChar(64)
@@ -73,6 +76,7 @@ model user_devices {
  @@unique([user_id,installation_key])
 }
 model user_sessions {
+ push_devices push_devices[]
  id String @id @db.VarChar(36)
  user_id String @db.VarChar(36)
  device_id String @db.VarChar(36)
@@ -155,6 +159,7 @@ model user_settings {
  feedback_use Boolean @default(false)
  care_enabled Boolean @default(false)
  care_types Json @default("[]")
+ care_version Int @default(1)
  care_configured Boolean @default(false)
  daily_limit Int @default(3)
  min_gap_min Int @default(120)
@@ -629,6 +634,8 @@ model conversations {
  @@index([user_id,updated_at,id])
 }
 model messages {
+ notifications notifications[]
+ read_at DateTime? @db.DateTime(3)
  feedback_followups feedback_analysis[]
  activity_recommendations activity_recommendations[]
  memory_candidates memory_candidates[]
@@ -695,6 +702,7 @@ model conversation_summaries {
  @@unique([conversation_id,from_seq,to_seq])
 }
 model ai_generation_tasks {
+ care_refs Json?
  id String @id @db.VarChar(36)
  conversation_id String @db.VarChar(36)
  input_message_id String @db.VarChar(36)
@@ -972,4 +980,97 @@ model feedback_analysis {
  created_at DateTime @default(now()) @db.DateTime(3)
  feedback user_feedback @relation(fields:[feedback_id],references:[id])
  message messages? @relation(fields:[followup_message_id],references:[id])
+}
+
+model care_rules {
+ id String @id @db.VarChar(36)
+ code String @unique @db.VarChar(48)
+ trigger_kind String @db.VarChar(32)
+ enabled Boolean @default(true)
+ conditions Json
+ tasks care_tasks[]
+}
+model care_tasks {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ rule_id String @db.VarChar(36)
+ event_key String @db.VarChar(64)
+ due_at DateTime @db.DateTime(3)
+ expires_at DateTime @db.DateTime(3)
+ status String @default("queued") @db.VarChar(20)
+ actor Json
+ proof Json?
+ source Json
+ care_version Int
+ lease_until DateTime? @db.DateTime(3)
+ lease_key String? @db.VarChar(36)
+ delivered_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ rule care_rules @relation(fields:[rule_id],references:[id])
+ logs care_decision_logs[]
+ notification notifications?
+ @@unique([user_id,rule_id,event_key])
+ @@index([status,due_at])
+}
+model care_decision_logs {
+ id String @id @db.VarChar(36)
+ task_id String @db.VarChar(36)
+ seq Int
+ stage String @db.VarChar(24)
+ decision String @db.VarChar(16)
+ reason_code String @db.VarChar(48)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ task care_tasks @relation(fields:[task_id],references:[id])
+ @@unique([task_id,seq])
+}
+model notifications {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ care_task_id String? @unique @db.VarChar(36)
+ message_id String? @db.VarChar(36)
+ event_key String @db.VarChar(64)
+ kind String @db.VarChar(32)
+ title String @db.VarChar(128)
+ body String @db.Text
+ source Json?
+ read_at DateTime? @db.DateTime(3)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ care_task care_tasks? @relation(fields:[care_task_id],references:[id])
+ message messages? @relation(fields:[message_id],references:[id])
+ deliveries notification_deliveries[]
+ @@unique([user_id,event_key])
+ @@index([user_id,read_at,created_at])
+ @@index([message_id])
+}
+model push_devices {
+ id String @id @db.VarChar(36)
+ device_id String @db.VarChar(36)
+ session_id String @db.VarChar(36)
+ channel String @db.VarChar(32)
+ token_cipher Bytes @db.Blob
+ generation Int @default(1)
+ revoked_at DateTime? @db.DateTime(3)
+ device user_devices @relation(fields:[device_id],references:[id])
+ session user_sessions @relation(fields:[session_id],references:[id])
+ deliveries notification_deliveries[]
+ @@unique([session_id,channel])
+ @@index([device_id,revoked_at])
+}
+model notification_deliveries {
+ lease_until DateTime? @db.DateTime(3)
+ id String @id @db.VarChar(36)
+ notification_id String @db.VarChar(36)
+ push_device_id String @db.VarChar(36)
+ generation Int
+ attempt Int
+ status String @db.VarChar(20)
+ error_code String? @db.VarChar(48)
+ sent_at DateTime? @db.DateTime(3)
+ notification notifications @relation(fields:[notification_id],references:[id])
+ push_device push_devices @relation(fields:[push_device_id],references:[id])
+ @@unique([notification_id,push_device_id,attempt])
+ @@index([push_device_id])
 }
