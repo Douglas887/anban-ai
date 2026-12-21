@@ -8,7 +8,16 @@ from .contracts import SERVICE
 from .errors import bad_request
 from .llm.client import LLMClient
 from .llm.errors import ModelError
-from .memory import PRIVATE, UNCERTAIN, WITHDRAW, candidates
+from .memory import (
+    PRIVATE,
+    SKIP_FOLLOWUP,
+    UNCERTAIN,
+    WITHDRAW,
+    candidates,
+    next_preference,
+    scope_question,
+)
+from .recommendation.experience import EVALUATION
 from .recommendation.features import clean
 
 CLASS = SERVICE.components["schemas"]["Analysis"]["properties"]["class"]
@@ -37,20 +46,25 @@ QUALITY = re.compile(
     "步骤|难度|内容|说明|太难|太简单|复杂|无聊|没意思|有趣|有意思|很投入|更放松|有成就感|体验|没变化|不清楚|没用|很棒"
 )
 PREFERENCE = re.compile("喜欢|偏好|偏爱|讨厌|下次|以后|今后|平时|感兴趣|不适合我")
-SKIP = re.compile("跳过|别问|不用问|不要问|不想回答|不想说|不想解释|不必追问")
 
 
-def _label(text: str, has_statement: bool) -> str | None:
+def _label(text: str, statements: list[dict]) -> str | None:
     # A stated obstacle is more informative than a low rating or a skipped action.
     if TIME.search(text):
         return "time"
-    if ENVIRONMENT.search(text) and TEMPORARY.search(text):
+    # 明确的环境偏好语句（如"以后课间都想留在室内"）属于 preference，
+    # 才能按 API11 契约携带候选记忆；不可被"这次/环境"的临时障碍分支吞掉。
+    env_statement = any(s.get("category") == "environment" for s in statements)
+    if ENVIRONMENT.search(text) and TEMPORARY.search(text) and not env_statement:
         return "environment"
-    if has_statement:
+    if statements:
         return "preference"
     if ENVIRONMENT.search(text):
         return "environment"
-    if QUALITY.search(text):
+    if QUALITY.search(text) or any(
+        m.lastgroup != "preference" and "喜欢" not in m.group() and "感兴趣" not in m.group()
+        for m in EVALUATION.finditer(text)
+    ):
         return "quality"
     if TEMPORARY.search(text) or UNCERTAIN.search(text):
         return "temporary"
@@ -85,16 +99,22 @@ async def analyze(llm: LLMClient, context: dict, feedback: dict) -> dict:
     # Use explicit statements for local classification even if already confirmed.
     turns = [{"role": "user", "text": text}]
     statements = candidates(turns, {"now": context["now"]}) if text else []
-    label = _label(text, bool(statements))
+    label = _label(text, statements)
     if not label:
-        label = await _classify(llm, text) if allowed and not SKIP.search(text) else "temporary"
+        label = (
+            await _classify(llm, text)
+            if allowed and not SKIP_FOLLOWUP.search(text)
+            else "temporary"
+        )
     result = {"class": label}
     if not allowed:
         return result
     if label == "preference" and len(statements) == 1 and candidates(turns, context):
         result["suggestion"] = statements[0]
-    elif not SKIP.search(text) and not statements:
-        if not text or (label == "temporary" and not TEMPORARY.search(text)):
+    elif not SKIP_FOLLOWUP.search(text) and not statements:
+        if request := next_preference(text):
+            result["followup"] = scope_question(request)
+        elif not text or (label == "temporary" and not TEMPORARY.search(text)):
             result["followup"] = "这次主要是时间、环境、当下状态，还是活动本身的原因？可以跳过。"
         elif label == "preference":
             result["followup"] = "这是这一次的感受，还是以后也希望这样安排？可以跳过。"

@@ -126,3 +126,65 @@ async def test_no_health_discovery_without_any_metric_grant(headers):
 
 async def test_availability_with_direct_question():
     assert await queries("明天有没有空？") == {"get_free_time": {"date": "2026-12-17"}}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "先查今天的步数，再找明天至少30分钟的空档，最后推荐一个5分钟活动",
+        "查今天的步数并帮我找明天至少30分钟的空档，再推荐一个5分钟活动",
+    ],
+)
+async def test_compound_dates_and_duration_by_task(text):
+    planned = await queries(text)
+    assert planned["get_free_time"] == {"date": "2026-12-17", "min_duration_minutes": 30}
+    assert planned["get_health_trends"]["start_date"] == TODAY
+    assert planned["get_health_trends"]["end_date"] == TODAY
+
+
+async def test_compound_scoped_restrictions_and_global_stop():
+    for text in ("不要推荐活动，只查今天的步数", "查今天的步数，不要推荐活动"):
+        assert list(await queries(text)) == ["get_health_trends"]
+    assert not await queries("只想聊聊，查今天的步数，不要推荐活动")
+    assert not await queries("别调用任何工具，查今天的步数，找明天的空档")
+
+
+async def test_compound_dedup_and_same_metric_conflict():
+    planned = await queries("今天的步数是多少？再查一次今天的步数")
+    assert planned["get_health_trends"]["start_date"] == TODAY
+    planned = await queries("明天有空吗？明天有空吗？")
+    assert planned["get_free_time"] == {"date": "2026-12-17"}
+    assert (await queries("明天和后天的空档"))["get_free_time"] is None
+
+
+async def test_compound_no_false_recommendation_for_retrospective():
+    llm = AsyncMock()
+    decision = await recognize(llm, "最近做什么事时最投入？", [])
+    assert set(decision.intents) == {"review"}
+    decision = await recognize(llm, "最近做什么事时最投入？再推荐一个活动", [])
+    assert set(decision.intents) == {"review", "recommend"}
+    llm.generate_structured.assert_not_called()
+
+
+async def test_compound_summary_revocation_never_falls_back(headers):
+    from anban_ai.errors import ServiceError, denied
+
+    names = ["get_health_overview", "get_health_trends", "get_free_time"]
+    grant = Settings().verify_task(
+        headers(task={"tools": names, "metrics": ["steps", "sleep_duration"]})["X-Task-Grant"]
+    )
+    ctx = {"task_id": "task_01", "now": NOW, "tools": names}
+    tools = AsyncMock()
+    tools.discover.return_value = [{"name": n} for n in names]
+    tools.invoke.side_effect = denied()
+    text = "查今天的步数和睡眠时长，明天有空吗？"
+    decision = await recognize(AsyncMock(), text, [])
+    events = []
+    with pytest.raises(ServiceError) as failure:
+        async for event in dispatch(plan(decision, text, ctx), ctx, grant, tools, {}):
+            events.append(event)
+    assert failure.value.code == 20002
+    assert [name for name, _ in events] == ["tool_start", "tool_end"]
+    assert events[0][1]["call_id"] == events[1][1]["call_id"]
+    assert events[0][1]["tool_name"] == names[0] and not events[-1][1]["ok"]
+    assert tools.invoke.await_count == 1 and tools.discover.await_count == 1

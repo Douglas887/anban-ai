@@ -499,3 +499,57 @@ async def test_skip_question_and_never_take_model_memory(api):
     )
     result = await api.post(ANALYZE, feedback=feedback("玩到一半就没了兴致"))
     assert "suggestion" not in result and "跳过" in result["followup"]
+
+
+DEMO = "拍光影很投入，下次课间想留在室内"
+
+
+async def test_feedback_learning_scope_and_confirmation(api):
+    analysis = await api.post(ANALYZE, feedback=feedback(DEMO))
+    assert analysis["class"] == "environment" and "suggestion" not in analysis
+    assert all(piece in analysis["followup"] for piece in ("下次", "以后", "课间", "室内", "跳过"))
+    assert not api.model.called
+    assert await api.post(EXTRACT, turns=turns(DEMO)) == []
+    question = dict(role="assistant", text=analysis["followup"])
+    expected = proposal("课间偏好室内活动", "environment")
+    for reply in ["以后课间都想留在室内", "以后都这样"]:
+        assert await api.post(EXTRACT, turns=turns(DEMO, question, reply)) == [expected]
+    for reply in ["只限下次", "不用保存", "跳过", "好", "下次再说"]:
+        assert await api.post(EXTRACT, turns=turns(DEMO, question, reply)) == []
+    assert await api.post(EXTRACT, turns=turns(question, "以后都这样")) == []
+    assert await api.post(EXTRACT, turns=turns("室友" + DEMO, question, "以后都这样")) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["摄影没有意思", "拍光影让我更放松", "摄影带来成就感", "摄影让我很放松", "摄影没什么成就感"],
+)
+async def test_feedback_learning_quality_without_model_or_memory(api, text):
+    assert await api.post(ANALYZE, feedback=feedback(text)) == {"class": "quality"}
+    assert not api.model.called
+
+
+async def test_feedback_learning_confirmed_scope_only(api):
+    item = feedback("拍光影很投入，以后课间都想留在室内")
+    expected = proposal("课间偏好室内活动", "environment")
+    assert (await api.post(ANALYZE, feedback=item))["suggestion"] == expected
+    for f in (
+        feedback(DEMO, allow=False),
+        feedback(DEMO + "，别问了"),
+        feedback(DEMO + "，不要记录"),
+        feedback("室友" + DEMO),
+    ):
+        assert set(await api.post(ANALYZE, feedback=f)) == {"class"}
+    assert not api.model.called
+
+
+async def test_feedback_learning_temporary_experience_and_future_are_separate(api):
+    for prefix in ("这次", "刚才", "今天"):
+        result = await api.post(ANALYZE, feedback=feedback(prefix + DEMO))
+        assert "followup" in result and "suggestion" not in result
+        result = await api.post(
+            ANALYZE, feedback=feedback(prefix + "拍光影很投入，以后课间都想留在室内")
+        )
+        assert result["suggestion"] == proposal("课间偏好室内活动", "environment")
+    assert await api.post(EXTRACT, turns=turns("这次我喜欢摄影，下次课间想留在室内")) == []
+    assert await api.post(EXTRACT, turns=turns("朋友说，以后课间都想留在室内")) == []

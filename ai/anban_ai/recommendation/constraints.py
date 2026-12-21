@@ -4,7 +4,9 @@ import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from ..state import TurnState, overview
+from ..intent import DISCOVER, REPORTED_DURATION
+from ..state import TurnState, local_now, overview
+from ..usage import Usage
 from .features import Features, clean, describe, duration_seconds, tags
 from .rules import INDOOR, INTENSITIES, PLACES, SOCIAL, TOPICS
 
@@ -30,9 +32,8 @@ def clauses(text: str) -> list[str]:
 
 
 def _energy(filters: dict, state: TurnState) -> str | None:
-    cue = state.reports.get("精力")
-    if cue:
-        return "high" if cue in {"不累", "不困", "很有精神", "精力充沛", "精神不错"} else "low"
+    if state.energy:
+        return state.energy
     value = clean(filters.get("energy_level", ""))
     if value in {"疲惫", "精力不足", "低", "low", "累", "很累"}:
         return "low"
@@ -45,18 +46,31 @@ def _energy(filters: dict, state: TurnState) -> str | None:
     return None
 
 
-def _step_goal(ctx: dict, now: datetime, text: str, state: TurnState) -> bool:
+def step_target(text: str) -> int | None:
     # No population thresholds: only compare a current explicit walking goal with usable data.
     goal = re.search(r"(?:走够|走满|目标是?|达到)\s*([0-9]{1,7})\s*步", text)
     if re.search(r"室友|同学|朋友|他想|她想|如果|假如|不想|不要|不用|昨天|明天", text):
-        return False
-    health = ctx.get("health")
-    if not goal or state.disputed or not health or health["day"] != now.date().isoformat():
+        return None
+    return int(goal[1]) if goal else None
+
+
+def steps_below_goal(text: str, rows: list[dict]) -> bool:
+    target = step_target(text)
+    if not target:
         return False
     return any(
-        v["metric"] == "steps" and v["status"] == "available" and v["value"] < int(goal[1])
-        for v in overview(health, now)["values"]
+        v["metric"] == "steps" and v["status"] == "available" and v["value"] < target for v in rows
     )
+
+
+def _step_goal(ctx: dict, now: datetime, text: str, state: TurnState) -> bool:
+    health = ctx.get("health")
+    day = now.date().isoformat()
+    if not health or health["day"] != day:
+        return False
+    if state.disputed and Usage.parse(ctx, text).blocks("steps", day, day):
+        return False
+    return steps_below_goal(text, overview(health, now)["values"])
 
 
 @dataclass(frozen=True)
@@ -72,6 +86,7 @@ class Requirements:
     unresolved: frozenset[str]
     step_goal: bool
     exclusive: frozenset[str]
+    sleep_gap: float = 0.0
 
     @property
     def ambiguous(self) -> bool:
@@ -163,14 +178,15 @@ class Requirements:
 
 def requirements(filters: dict, ctx: dict) -> Requirements:
     text = clean(filters.get("description", ""))
-    now = datetime.fromisoformat(ctx["now"])
-    times = duration_seconds(text)
+    now = local_now(ctx)
+    budget = REPORTED_DURATION.sub("", text)
+    times = duration_seconds(budget)
     limits = [n // 60 for n in times or []]
     unresolved = set()
     if (
         times is None
         or len(set(times)) > 1
-        or bool(re.search(r"[\d一二两三四五六七八九十半]\s*秒", text))
+        or bool(re.search(r"[\d一二两三四五六七八九十半]\s*秒", budget))
     ):
         unresolved.add("time")
     if "available_minutes" in filters:
@@ -244,9 +260,7 @@ def requirements(filters: dict, ctx: dict) -> Requirements:
         excluded,
         tuple(negative),
         _energy(filters, state),
-        filters.get(
-            "explore_new", bool(re.search("新兴趣|新爱好|换个方向|没试过|探索新", request))
-        ),
+        filters.get("explore_new", bool(re.search(DISCOVER + r"|换个方向|没试过|探索新", request))),
         frozenset(unresolved),
         _step_goal(ctx, now, text, state),
         frozenset(exclusive),

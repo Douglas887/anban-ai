@@ -16,6 +16,7 @@ from .chat import MAX_CONTEXT_TOKENS, stream_chat, summarize
 from .contracts import PROTOCOL_VERSION, SERVICE
 from .errors import ServiceError, bad_request, denied
 from .feedback import analyze
+from .images import MAX_IMAGES
 from .llm.client import LLMClient
 from .llm.config import load_provider
 from .memory import candidates, conflicts
@@ -23,6 +24,7 @@ from .recommendation.service import recommend
 from .schedules import parse_schedule
 from .security import Settings
 from .tools import ToolsClient
+from .vision import ChatVision
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
@@ -30,7 +32,10 @@ BASE = "/internal/v1"
 
 
 def discovery_data(
-    enabled: bool, tools_enabled: bool = False, timetable_enabled: bool = False
+    enabled: bool,
+    tools_enabled: bool = False,
+    timetable_enabled: bool = False,
+    chat_images_enabled: bool = False,
 ) -> dict:
     return {
         f"{BASE}/health": {"status": "ready" if enabled else "degraded"},
@@ -40,12 +45,12 @@ def discovery_data(
             "capabilities": {
                 "text_chat": enabled,
                 "streaming": enabled,
-                "image_understanding": False,
+                "image_understanding": chat_images_enabled,
                 "tool_calling": enabled and tools_enabled,
                 "memory_extraction": enabled,
                 "timetable_recognition": timetable_enabled,
             },
-            "max_images": timetable.MAX_IMAGES if timetable_enabled else 0,
+            "max_images": MAX_IMAGES if timetable_enabled or chat_images_enabled else 0,
             "max_context_tokens": MAX_CONTEXT_TOKENS if enabled else 1,
             "block_types": (["text", "activity_card"] if tools_enabled else ["text"])
             if enabled
@@ -67,8 +72,11 @@ def create_app() -> FastAPI:
     settings = Settings()
     provider = load_provider()
     timetable_enabled = bool(provider and settings.image_hosts and settings.timetable_model.strip())
+    chat_images_enabled = bool(
+        provider and settings.chat_hosts and settings.chat_vision_model.strip()
+    )
     endpoints = discovery_data(
-        provider is not None, bool(settings.tools_base_url), timetable_enabled
+        provider is not None, bool(settings.tools_base_url), timetable_enabled, chat_images_enabled
     )
 
     @asynccontextmanager
@@ -80,6 +88,12 @@ def create_app() -> FastAPI:
                 if timetable_enabled:
                     vision = provider.model_copy(update={"model": settings.timetable_model.strip()})
                     app.state.vision = await stack.enter_async_context(LLMClient(vision))
+                if chat_images_enabled:
+                    model = provider.model_copy(
+                        update={"model": settings.chat_vision_model.strip()}
+                    )
+                    app.state.chat_vision = await stack.enter_async_context(LLMClient(model))
+                if timetable_enabled or chat_images_enabled:
                     app.state.image_transport = await stack.enter_async_context(
                         httpx.AsyncHTTPTransport(trust_env=False)
                     )
@@ -154,7 +168,12 @@ def create_app() -> FastAPI:
                     context,
                 )
             if path == f"{BASE}/chat":
-                return stream_chat(llm, body, grant, tools)
+                vision = None
+                if chat_images_enabled:
+                    vision = ChatVision(
+                        app.state.chat_vision, app.state.image_transport, settings.chat_hosts
+                    )
+                return stream_chat(llm, body, grant, tools, vision=vision)
             if path == f"{BASE}/activities/recommend":
                 return response(await recommend(llm, body, grant, tools))
             if path == f"{BASE}/chat/summary":

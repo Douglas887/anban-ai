@@ -1,28 +1,22 @@
 """Read short-lived timetable images and return a partial, reviewable API11 draft."""
 
 import asyncio
-import io
 import json
 import re
 from copy import deepcopy
-from datetime import datetime
 from time import time
 from unicodedata import normalize
 
 import httpx
-from PIL import Image, ImageOps
 
 from .contracts import SERVICE
 from .errors import ServiceError, denied
+from .images import ImageBatch
 from .llm.client import LLMClient
 from .llm.errors import ModelError
 from .schedules import timezone_for
 from .security import TaskGrant
 
-MAX_IMAGES = 10
-FILE_LIMIT = 10 * 1024 * 1024
-TOTAL_LIMIT = 40 * 1024 * 1024
-MIME = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
 RECOGNITION = SERVICE.validator({"$ref": "#/components/schemas/Recognition"})
 
 
@@ -54,81 +48,6 @@ PROMPT = (
     "不清楚的字段省略，在 issues 中写字段路径如 courses[0].times[0].weeks 和简短原因。"
     "同一课程不同时间分别列出。无可读课表时课程列表为空。"
 )
-
-
-def _oversized() -> ServiceError:
-    return ServiceError(413, 15002, "课表图片数量或大小超限")
-
-
-def _unsupported() -> ServiceError:
-    return ServiceError(415, 15004, "课表文件须为可读取的静态 JPEG、PNG 或 WebP 图片")
-
-
-def _png(data: bytes, mime: str) -> bytes:
-    try:
-        with Image.open(io.BytesIO(data), formats=[MIME[mime]]) as source:
-            if source.width * source.height > 16_000_000:
-                raise _oversized()
-            if getattr(source, "is_animated", False):
-                raise _unsupported()
-            image = ImageOps.exif_transpose(source).convert("RGB")
-            image.info.clear()
-            result = io.BytesIO()
-            image.save(result, format="PNG")
-            return result.getvalue()
-    except Image.DecompressionBombError:
-        raise _oversized() from None
-    except (ValueError, OSError, SyntaxError, Image.DecompressionBombWarning):
-        raise _unsupported() from None
-
-
-def _url(link: dict, hosts: frozenset[str]) -> httpx.URL:
-    try:
-        url = httpx.URL(link["url"])
-        host = url.host
-    except (httpx.InvalidURL, UnicodeError, ValueError):
-        raise denied() from None
-    if (
-        url.scheme != "https"
-        or host not in hosts
-        or url.port is not None
-        or url.userinfo
-        or url.fragment
-        or "\\" in link["url"]
-    ):
-        raise denied()
-    return url
-
-
-async def _download(
-    transport: httpx.AsyncBaseTransport, url: httpx.URL, budget: int
-) -> tuple[bytes, str]:
-    # Direct transport keeps signed URLs out of HTTPX access logs and never follows redirects.
-    request = httpx.Request("GET", url, headers={"Accept-Encoding": "identity"})
-    try:
-        async with asyncio.timeout(10):
-            response = await transport.handle_async_request(request)
-            try:
-                if response.status_code in {401, 403, 410}:
-                    raise denied()
-                if response.status_code != 200:
-                    raise ModelError("unavailable")
-                mime = response.headers.get("content-type", "").split(";")[0].strip().lower()
-                if (
-                    mime not in MIME
-                    or response.headers.get("content-encoding", "identity") != "identity"
-                ):
-                    raise _unsupported()
-                buf = bytearray()
-                async for chunk in response.aiter_bytes():
-                    if len(buf) + len(chunk) > budget:
-                        raise _oversized()
-                    buf.extend(chunk)
-                return bytes(buf), mime
-            finally:
-                await response.aclose()
-    except (httpx.HTTPError, TimeoutError):
-        raise ModelError("unavailable") from None
 
 
 def _term(details: dict) -> dict:
@@ -283,25 +202,9 @@ async def recognize(
     hosts: frozenset[str],
 ) -> dict:
     term = _term(body["semester"]["details"])
-    if len(body["images"]) > MAX_IMAGES:
-        raise _oversized()
-    urls = [_url(link, hosts) for link in body["images"]]
-    expires = min(datetime.fromisoformat(item["expires_at"]).timestamp() for item in body["images"])
-    if expires <= max(time(), datetime.fromisoformat(body["context"]["now"]).timestamp()):
-        raise denied()
-    images = []
-    used = encoded = 0
-    async with asyncio.timeout(expires - time()):
-        for url in urls:
-            grant.check(body["context"]["task_id"], [])
-            data, mime = await _download(transport, url, min(FILE_LIMIT, TOTAL_LIMIT - used))
-            used += len(data)
-            png = await asyncio.to_thread(_png, data, mime)
-            encoded += len(png)
-            if encoded > TOTAL_LIMIT:
-                raise _oversized()
-            images.append(png)
-        grant.check(body["context"]["task_id"], [])
+    batch = ImageBatch.prepare(body["images"], hosts, body["context"])
+    async with asyncio.timeout(batch.expires - time()):
+        images = await batch.read(transport, grant, body["context"]["task_id"])
         result = await vision.generate_structured(
             [
                 {"role": "system", "content": PROMPT},
@@ -311,6 +214,6 @@ async def recognize(
             images=images,
             max_tokens=8192,
         )
-    if time() >= expires:
+    if time() >= batch.expires:
         raise denied()
     return draft(result.data, term)

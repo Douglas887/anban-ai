@@ -36,33 +36,110 @@ STRATEGIES = {
     Intent.CHAT: "自然接续对话，指代不清时简短追问。",
 }
 
+DISCOVER = r"新(?:的)?(?:兴趣|爱好)|(?:探索|发现|拓展)(?:一下)?兴趣|兴趣探索|相关兴趣|兴趣推荐"
 RULES = {
     Intent.STATE: r"疲惫|有点累|好累|很累|没精神|睡不好|没睡好|状态怎么样|健康概览|身体状态",
     Intent.PREFERENCE: r"以后.{0,10}(?:推荐|喜欢|不要|别)|别再推荐|记住我"
     r"|(?:修改|调整|更新)我的偏好",
     Intent.FEEDBACK: r"(?:刚才|刚刚|那个活动|这个活动|试了).{0,16}"
-    r"(?:不错|喜欢|有意思|没用|无聊|太难|做完|完成|不适合|不想)",
-    Intent.REVIEW: r"有什么变化|回顾|趋势|成长统计|成长概览|步数|心率|睡眠|活动时长",
+    r"(?:不错|喜欢|有意思|没用|无聊|太难|做完|完成|不适合|不想|很投入|更放松|成就感)"
+    r"|(?:很投入|更放松|成就感|没有意思).{0,12}下次",
+    Intent.REVIEW: r"有什么变化|回顾|趋势|成长统计|成长概览|步数|心率|睡眠|活动时长"
+    r"|睡了多久|睡了几|走了多少步|走了几步",
     Intent.SCHEDULE: r"日程|提醒我|课表|免打扰",
     Intent.EXPLAIN: r"(?:为什么|为何|为啥|怎么会).{0,8}(?:推荐|这个活动|这项活动)"
     r"|推荐(?:理由|依据|原因)|解释.{0,6}推荐|(?:这个|这项|那个)活动为什么适合"
     r"|(?:根据|依据|基于)什么.{0,5}推荐",
-    Intent.EXPLORE: r"新爱好|新兴趣|探索兴趣|培养.{0,5}爱好|尝试新|没试过的|想试试",
+    Intent.EXPLORE: DISCOVER + r"|培养.{0,5}爱好|尝试新|没试过的|想试试",
     Intent.RECOMMEND: r"推荐(?!的|过)|做什么|干点?什么|做点什么|想做点|给个建议|"
-    r"安排个活动|找个?活动|换一批活动",
+    r"安排个活动|找个?活动|换一批活动|(?<!不)想换换脑子",
 }
 
 NEGATIVE = re.compile(r"(?:别|不想|不要|不用|不需要)[^，,。！!？?；;\n]{0,6}推荐")
 NO_LOOKUP = re.compile(
-    r"(?:不想|别|不要|不用|禁止|无需).{0,6}(?:查|看|读取|调用|访问|根据|按|参考)"
+    r"(?:不想|别|不要|不用|禁止|无需|不许|不准)[^，,。！!？?；;\n]{0,6}(?:查|看|读取|调用|访问|根据|按|参考)|不调用.{0,4}工具"
+)
+_SKIP_SLOTS = re.compile(
+    r"(?:别|不要|不用|无需|不想)(?:再)?(?:查|查看|看|找)(?:今天|明天|后天)?的?(?:空档|空闲时间)(?:了)?(?=[，,。！!？?；;\n]|$)"
+)
+
+
+def lookup_blocked(text: str) -> bool:
+    return bool(NO_LOOKUP.search(_SKIP_SLOTS.sub("", text)))
+
+
+# Reported sleep or completed exercise is not a request for that much free time.
+REPORTED_DURATION = re.compile(
+    r"(?:睡了|睡眠(?:时长)?(?:是|为|有|只有)|运动了|活动了|运动时长(?:是|为)|活动时长(?:是|为))"
+    r"\s*[\d零一二两三四五六七八九十百半.]+\s*(?:个?小时|分钟|秒)"
 )
 FREE_TIME = re.compile(
     r"(?:哪里|哪天|什么时候|几点|啥时候|多久|是否|有没有).{0,5}(?:有空|空档|空闲)"
     r"|有空吗|有没有空|(?:找|查|看看|哪些|有没有).{0,24}(?:空档|空闲)"
     r"|(?:空档|空闲)(?:在哪|有哪些|是什么|吗|时间有哪些)"
-    r"|(?:昨天|今天|明天|后天|今晚|明晚)的(?:空档|空闲时间)[？?。]*$"
+    r"|(?:昨天|今天|明天|后天|今晚|明晚)的(?:空档|空闲时间)(?=[，,。!！?？;；\n]|$)"
 )
 DAY_FOLLOWUP = re.compile(r"那?(?:今天|明天|后天|今晚|明晚)(?:呢|怎么样)?[？?]*")
+RECALL = re.compile(
+    r"(?:最近|过去|之前|以前|上次|这段时间|平时).{0,12}(?:做什么|干什么|什么事|哪些活动|哪种活动)"
+    r".{0,10}(?:投入|放松|成就感|喜欢|感兴趣|坚持)"
+    r"|(?:哪些|什么|哪类|哪种).{0,6}活动.{0,8}(?:投入|放松|成就感|最喜欢)"
+    r"|(?:回顾|总结|分析).{0,6}(?:活动体验|活动反馈)"
+)
+INTEREST_REVIEW = re.compile(
+    r"兴趣(?:爱好)?(?:有(?:什么|哪些|没有)?|的)?(?:变化|改变|发展|趋势|回顾)"
+    r"|(?:回顾|总结|分析|梳理).{0,6}(?:兴趣|爱好)|(?:对什么|对哪些活动)(?:最|更)?感兴趣"
+    r"|我的(?:兴趣|爱好)(?:是什么|有哪些)|我有(?:哪些|什么)(?:兴趣|爱好)"
+)
+PROGRESS = re.compile(
+    r"成长统计|成长概览|成长回顾|成长报告|(?:回顾|看看|总结|查看|分析)[^，,。？！!?]{0,20}成长(?!目标)"
+    r"|(?:获得|拿到|有).{0,5}(?:枚|个)?徽章|(?:完成|做)了?(?:几|多少)次活动"
+)
+ACTION_REVIEW = re.compile(
+    r"行动历史|行动记录|活动记录|活动历史|(?:回顾|看看|总结).{0,8}完成的活动"
+)
+GOALS = re.compile(r"成长目标|个人目标")
+_BOUNDARY = re.compile(
+    r"(?<=[,，。！!？?;；\n])|(?:并且|并|然后|顺便|接着|(?<![别要不用想])再)(?=(?:帮我|给我)?(?:查|找|看看|推荐|解释|回顾))"
+)
+
+
+def task_parts(text: str) -> list[str]:
+    """Keep question marks and date ranges intact. Split only independent requests."""
+    return [part.strip() for part in _BOUNDARY.split(text) if part.strip()]
+
+
+def activity_request(text: str, *, explaining: bool = False) -> str:
+    # A slot's minimum duration and a previous card's subject are not requirements
+    # for a new activity. Keep ordinary fragments such as “只有五分钟，室内”.
+    parts = task_parts(text)
+    remaining = [
+        p
+        for p in parts
+        if not (
+            FREE_TIME.search(p)
+            or RECALL.search(p)
+            or (explaining and re.search(RULES[Intent.EXPLAIN], p))
+        )
+    ]
+    return " ".join(remaining) if remaining and len(parts) != len(remaining) else text
+
+
+def separate_explanation(text: str) -> tuple[str, str]:
+    """Only new, independent requests may trigger fresh reads beside an explanation."""
+    past, current = [], []
+    for part in task_parts(text):
+        if not re.search(RULES[Intent.EXPLAIN], part) and (
+            FREE_TIME.search(part)
+            or re.search(RULES[Intent.RECOMMEND], part)
+            or re.search("查|看看|多少|成长统计|成长概览", part)
+        ):
+            current.append(part)
+        else:
+            past.append(part)
+    return ("".join(past), "".join(current)) if past else (text, "")
+
+
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -112,7 +189,11 @@ def minutes_in(text: str) -> int | None:
     )
     if len(matches) != 1:
         return None
-    value = matches[0].replace("两", "二")
+    return positive_number(matches[0])
+
+
+def positive_number(value: str) -> int | None:
+    value = value.replace("两", "二")
     if value.isdecimal():
         return int(value) or None
     digits = "零一二三四五六七八九"
@@ -151,7 +232,18 @@ async def recognize(
     explanation_followup: bool = False,
     activity_followup: bool = False,
 ) -> Decision:
-    detected = [intent for intent, pattern in RULES.items() if re.search(pattern, text)]
+    parts = task_parts(text)
+    recall = any(RECALL.search(part) for part in parts)
+    tasks = " ".join(p for p in parts if not RECALL.search(p)) if recall else text
+    detected = [intent for intent, pattern in RULES.items() if re.search(pattern, tasks)]
+    if (
+        recall
+        or INTEREST_REVIEW.search(text)
+        or PROGRESS.search(text)
+        or ACTION_REVIEW.search(text)
+        or GOALS.search(text)
+    ) and Intent.REVIEW not in detected:
+        detected.append(Intent.REVIEW)
     if activity_followup and Intent.RECOMMEND not in detected:
         detected.append(Intent.RECOMMEND)
     if explanation_followup and Intent.EXPLAIN not in detected:
@@ -176,7 +268,14 @@ async def recognize(
     free_time = bool(FREE_TIME.search(topic)) and not NO_LOOKUP.search(text)
     if free_time and Intent.SCHEDULE not in detected:
         detected.append(Intent.SCHEDULE)
-    if Intent.EXPLAIN in detected or (
+    separate_activity = any(
+        re.search(RULES[Intent.RECOMMEND], p)
+        and not re.search(RULES[Intent.EXPLAIN], p)
+        and not RECALL.search(p)
+        and not NEGATIVE.search(p)
+        for p in parts
+    )
+    if (Intent.EXPLAIN in detected and not separate_activity) or (
         NEGATIVE.search(text) and not re.search(RULES[Intent.RECOMMEND], NEGATIVE.sub("", text))
     ):
         detected = [i for i in detected if i != Intent.RECOMMEND] or [Intent.CHAT]
@@ -185,13 +284,34 @@ async def recognize(
         text.strip(),
     ):
         detected = [Intent.CHAT]
+    support_text = text
+    if Intent.VENT not in detected and (free_time or Intent.REVIEW in detected):
+        # Declining suggestions need not cancel an independent factual query.
+        support_text = (
+            "".join(
+                p
+                for p in parts
+                if not re.fullmatch(
+                    r"(?:先)?(?:别|不要|不用|不想|不需要)(?:给我)?(?:再)?推荐(?:活动)?了?[,，。！!？?;；]*",
+                    p,
+                )
+            )
+            or text
+        )
+    skip_review_questions = False
+    if Intent.VENT not in detected and (recall or INTEREST_REVIEW.search(text)):
+        support_text, skip_review_questions = re.subn(
+            r"(?:别|不要|不用|不必)追问(?:了|细节)?", "", support_text
+        )
     support = choose_support(
-        text,
+        support_text,
         history,
         vent=Intent.VENT in detected,
         task=any(i not in (Intent.VENT, Intent.STATE, Intent.CHAT) for i in detected)
         or "健康概览" in text,
     )
+    if skip_review_questions:
+        support = Support(support.mode, no_questions=True)
     if not detected and support.mode == Mode.NORMAL:
         detected = list(await _classify(llm, text, history))
         if Intent.VENT in detected:
@@ -201,5 +321,16 @@ async def recognize(
         free_time = False
     intents = tuple(detected) or (Intent.CHAT,)
     return Decision(
-        intents, minutes_in(text), bool(re.search("轻松|低强度|别太累", text)), support, free_time
+        intents,
+        minutes_in(
+            REPORTED_DURATION.sub(
+                "",
+                activity_request(text, explaining=Intent.EXPLAIN in detected)
+                if separate_activity
+                else text,
+            )
+        ),
+        bool(re.search("轻松|低强度|别太累", text)),
+        support,
+        free_time,
     )

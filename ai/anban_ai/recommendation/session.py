@@ -3,12 +3,16 @@
 import re
 from dataclasses import replace
 
+from ..intent import DISCOVER, activity_request
+from ..state import TurnState
 from ..usage import request_text
 from .constraints import Requirements, requirements
+from .discovery import CONTINUE
+from .experience import split_experiences
 from .features import clean, describe
 
 ACTIVITY_REQUEST = re.compile(
-    r"活动|新爱好|新兴趣|探索兴趣|做点什么|干点?什么|做什么|想做点|换换脑子|"
+    DISCOVER + r"|活动|做点什么|干点?什么|做什么|想做点|换换脑子|"
     r"试试.{0,5}(?:摄影|速写|绘画|运动)|推荐.{0,10}(?:分钟|轻松|室内|户外)"
 )
 RESET = re.compile(
@@ -65,11 +69,32 @@ def _adjustment(text: str) -> bool:
     return bool(f.places or f.social or f.intensities or f.materials or f.topics)
 
 
+CHECK_IN = "你现在感觉怎么样？"
+
+
+def answering_check_in(history: list[dict], text: str) -> bool:
+    """A short self-report resumes only a recommendation that asked for it."""
+    if not history or history[-1]["role"] != "assistant":
+        return False
+    last = history[-1]["text"]
+    if not any(CHECK_IN + "\n" + intro in last for intro in ("可以试试「", "可以从中选一个。")):
+        return False
+    cue = TurnState.parse(text).reports.get("精力")
+    return bool(
+        cue
+        and re.fullmatch(
+            r"(?:其实|我|现在|感觉|还|今天)*" + re.escape(cue) + r"[的了呀。！!]*", clean(text)
+        )
+    )
+
+
 def continuing(text: str) -> bool:
     text = clean(text)
     if RESET.search(text):
         return False
-    return bool(MORE.search(text) or _adjustment(text.rstrip("。！？?!")))
+    return bool(
+        CONTINUE.fullmatch(text) or MORE.search(text) or _adjustment(text.rstrip("。！？?!"))
+    )
 
 
 def previous_requests(history: list[dict], current: str) -> list[str]:
@@ -78,10 +103,11 @@ def previous_requests(history: list[dict], current: str) -> list[str]:
         return []
     recent = []
     anchored = False
-    for turn in reversed(history[-24:]):
+    for index in reversed(range(len(history))[-24:]):
+        turn = history[index]
         if turn["role"] != "user":
             continue
-        text = clean(request_text(turn["text"]))
+        text = clean(activity_request(request_text(turn["text"])))
         if RESET.search(text):
             # A restart can include the first request of a new task.
             text = RESET.split(text)[-1]
@@ -94,7 +120,7 @@ def previous_requests(history: list[dict], current: str) -> list[str]:
         text = _task_text(text)
         if ACTIVITY_REQUEST.search(text) or BUDGET.search(text):
             anchored = True
-        elif not continuing(text):
+        elif not continuing(text) and not answering_check_in(history[index - 1 : index], text):
             break
         recent.append(text)
     return recent[::-1] if anchored else []
@@ -153,7 +179,7 @@ def _turn(filters: dict, ctx: dict, old: Requirements | None) -> Requirements:
     text = clean(filters.get("description", ""))
     if old:
         text = _task_text(text)
-    description = text
+    description, _ = split_experiences(text)
     for release in RELEASE.values():
         description = release.sub("", description)
     current = requirements(filters | {"description": description}, ctx)
