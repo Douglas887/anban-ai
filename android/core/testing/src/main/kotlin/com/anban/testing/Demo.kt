@@ -1,0 +1,579 @@
+package com.anban.testing
+
+import com.anban.common.ApiError
+import com.anban.model.*
+import com.anban.network.*
+import com.anban.network.Op.*
+import java.time.OffsetDateTime
+import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.*
+
+/** In-memory scenarios. This module is only linked into the demo flavor. */
+class Demo : Gateway {
+    private var user = empty
+    private var profile = empty
+    private var settings =
+        obj("feedback_use" to false, "preview" to "summary", "push_enabled" to false)
+    private var care =
+        obj("enabled" to false, "daily_limit" to 2, "min_gap_min" to 90, "types" to listOf("break"))
+    private val lists = mutableMapOf<Op, MutableList<Obj>>()
+
+    private fun list(op: Op) = lists.getOrPut(op) { mutableListOf() }
+
+    private val messages = mutableMapOf<String, MutableList<Obj>>()
+    private val events = mutableMapOf<String, List<Event>>()
+    private val rooms = mutableMapOf<String, String>()
+    private val results = mutableMapOf<String, Obj>()
+    private val cancelled = mutableSetOf<String>()
+    private val purposes = mutableMapOf<String, String>()
+    private val images = mutableMapOf<String, String>()
+    private val replies = mutableMapOf<String, JsonElement>()
+    private val used = mutableSetOf<String>()
+    private var runningSince = 0L
+    private var revision = 1
+
+    private fun id() = UUID.randomUUID().toString()
+
+    private fun now() = OffsetDateTime.now()
+
+    private fun record(data: Obj) = data.with("id" to id(), "version" to 1)
+
+    private fun template() =
+        obj(
+            "title" to "寻找三种光影",
+            "duration_minutes" to 5,
+            "instructions" to "在窗边观察桌面、书页和树影，挑一个喜欢的角度拍下来。",
+            "category_id" to "photo",
+            "direction" to "familiar",
+            "rationale" to "只用五分钟，在教室里就能完成。",
+        )
+
+    private val samples =
+        listOf(
+            template(),
+            sample("relax", "听一听周围的声音", 2, "放下手里的东西，找一个舒服的坐姿。听听远处和近处各有什么声音。"),
+            sample("walk", "走一小圈", 5, "选一条熟悉的路，慢慢走到走廊尽头再回来，留意沿途的颜色。"),
+            sample("music", "听完一首歌", 4, "在收藏里选一首歌，戴上耳机。这一遍只留意你喜欢的那件乐器。"),
+            sample("plan", "整理今天的安排", 3, "列出今天还想做的三件事，圈出最重要的一件，写下它的第一步。"),
+            sample("sketch", "画一件桌上的小物", 5, "挑一件手边的小物件，试着一笔画完它的轮廓，不用擦掉重来。"),
+        )
+    private var sampleIndex = 0
+
+    private fun sample(category: String, title: String, minutes: Int, instructions: String) =
+        obj(
+            "category_id" to category,
+            "title" to title,
+            "duration_minutes" to minutes,
+            "instructions" to instructions,
+            "direction" to "familiar",
+            "rationale" to "课间可以试试，随时可以停下来。",
+        )
+
+    private val suggestions = mutableMapOf<String, Obj>()
+
+    private fun generation(room: String): Obj {
+        val prompt =
+            messages[room]?.lastOrNull { it.str("sender") == "user" }?.str("text").orEmpty()
+        val activity =
+            samples[
+                when {
+                    "拍照" in prompt || "摄影" in prompt -> 0
+                    "放松" in prompt || "累" in prompt -> 1
+                    "运动" in prompt || "散步" in prompt -> 2
+                    "歌" in prompt || "音乐" in prompt -> 3
+                    "安排" in prompt || "计划" in prompt -> 4
+                    "画" in prompt -> 5
+                    else -> 0
+                }]
+        val recId = id()
+        suggestions[recId] = activity
+        val task = id()
+        val answer = id()
+        val memory =
+            list(getMemories).firstOrNull {
+                it.str("valid_until").isEmpty() ||
+                    OffsetDateTime.parse(it.str("valid_until")) > now()
+            }
+        val text =
+            if (memory == null) "可以试试「${activity.str("title")}」，给自己留几分钟。"
+            else "你确认过「${memory.str("content")}」。今天可以试试这件小事。"
+        val timeline = mutableListOf<Event>()
+        fun add(type: String, data: Obj) {
+            timeline.add(Event(timeline.size + 1L, type, data))
+        }
+        add("start", obj("generation_id" to task))
+        text.chunked(4).forEach { add("delta", obj("block_id" to "txt", "text" to it)) }
+        add(
+            "block",
+            obj(
+                "type" to "activity_card",
+                "block_id" to "card",
+                "recommendation_id" to recId,
+                "data" to activity,
+            ),
+        )
+        add("done", obj("generation_id" to task, "message_id" to answer))
+        events[task] = timeline
+        rooms[task] = room
+        return obj(
+            "id" to task,
+            "message_id" to messages[room]?.lastOrNull()?.id,
+            "state" to "queued",
+            "last_event_id" to 0,
+        )
+    }
+
+    override fun stream(spec: CallSpec, after: Long) = flow {
+        val timeline = events[spec.id] ?: throw ApiError(15003)
+        for (e in timeline) {
+            if (e.sequence <= after) continue
+            delay(80)
+            if (spec.id in cancelled) {
+                emit(Event(e.sequence, "cancelled", obj("generation_id" to spec.id)))
+                break
+            }
+            if (e.type == "done" && spec.id !in results) {
+                val blocks = timeline.fold(Answer()) { a, b -> a.apply(b) }.blocks
+                val msg =
+                    obj(
+                        "id" to e.data.str("message_id"),
+                        "sender" to "assistant",
+                        "status" to "completed",
+                        "blocks" to blocks,
+                        "version" to 1,
+                    )
+                results[spec.id] = msg
+                messages.getOrPut(rooms.getValue(spec.id)) { mutableListOf() }.add(msg)
+            }
+            emit(e)
+        }
+    }
+
+    override suspend fun restore(): Obj? = null
+
+    override suspend fun clear() {
+        user = empty
+        profile = empty
+        lists.clear()
+        messages.clear()
+        events.clear()
+        rooms.clear()
+        results.clear()
+        replies.clear()
+        images.clear()
+        used.clear()
+        suggestions.clear()
+        sampleIndex = 0
+        cancelled.clear()
+        purposes.clear()
+        settings = obj("feedback_use" to false, "preview" to "summary", "push_enabled" to false)
+        care =
+            obj(
+                "enabled" to false,
+                "daily_limit" to 2,
+                "min_gap_min" to 90,
+                "types" to listOf("break"),
+            )
+        revision = 1
+    }
+
+    override suspend fun upload(target: Obj, bytes: ByteArray, mime: String) {
+        images[target.str("file_id")] =
+            "data:$mime;base64," + android.util.Base64.encodeToString(bytes, 2)
+    }
+
+    override suspend fun call(spec: CallSpec): JsonElement {
+        spec.key?.let {
+            replies[it]?.let { r ->
+                return r
+            }
+        }
+        val result = dispatch(spec)
+        spec.key?.let { replies[it] = result }
+        return result
+    }
+
+    private fun dispatch(s: CallSpec): JsonElement {
+        val b = s.body ?: empty
+        val ack = obj("changed" to true)
+        val ver = b.num("version")
+        val history = list(getActionsHistory)
+        fun row(op: Op) = list(op).find { it.id == s.id } ?: throw ApiError(90006)
+        fun add(op: Op, data: Obj) = record(data).also { list(op).add(0, it) }
+        fun remove(op: Op): Obj {
+            list(op).remove(row(op))
+            return ack
+        }
+        fun replace(op: Op, next: Obj): Obj {
+            val prev = row(op)
+            if (ver > 0 && ver != prev.num("version")) throw ApiError(90004)
+            return next.with("version" to prev.num("version") + 1).also {
+                list(op)[list(op).indexOf(prev)] = it
+            }
+        }
+        fun progress(a: Obj) =
+            if (a.str("status") == "running")
+                a.with(
+                    "elapsed_seconds" to
+                        a.num("elapsed_seconds") +
+                            (System.nanoTime() - runningSince) / 1_000_000_000
+                )
+            else a
+        return when (s.op) {
+            postAuthLogin,
+            postAuthRegister -> {
+                user = obj("username" to b.str("username"), "public_id" to "DEMO")
+                list(getConversations).add(obj("id" to "main", "kind" to "main", "version" to 1))
+                add(
+                    getNotifications,
+                    obj("category" to "system", "title" to "欢迎来到安伴", "body" to "试着问问课间能做些什么。"),
+                )
+                obj("user" to user, "onboarding" to obj("status" to "pending"))
+            }
+            getAuthMe -> user
+            postAuthLogout,
+            patchAuthPassword,
+            patchUsersMeOnboarding -> ack
+            getUsersMeProfile -> profile
+            patchUsersMeProfile -> Obj(profile + b).also { profile = it }
+            getUsersMeSettings -> settings
+            patchUsersMeSettings -> Obj(settings + b).also { settings = it }
+            getCareSettings -> care
+            patchCareSettings -> Obj((care + b).filterValues { it != JsonNull }).also { care = it }
+            getGoals,
+            getInterests ->
+                value(
+                    listOf(
+                        obj("id" to "photo", "name" to "摄影"),
+                        obj("id" to "music", "name" to "音乐"),
+                    )
+                )
+            putUsersMeGoals,
+            putUsersMeInterests -> {
+                val items =
+                    list(if (s.op == putUsersMeGoals) getUsersMeGoals else getUsersMeInterests)
+                items.clear()
+                b["custom"]!!.jsonArray.forEach { items.add(record(obj("name" to it))) }
+                b["preset_ids"]!!.jsonArray.forEach { items.add(obj("id" to it, "name" to it)) }
+                value(items)
+            }
+            postConversations -> add(getConversations, b.with("kind" to "topic"))
+            patchConversationsId -> replace(getConversations, Obj(row(getConversations) + b))
+            deleteConversationsId -> {
+                messages.remove(s.id)
+                remove(getConversations)
+            }
+            deleteConversationsIdMessages -> {
+                messages.remove(s.id)
+                ack
+            }
+            getConversationsIdMessages -> value(messages[s.id].orEmpty().asReversed())
+            postConversationsIdMessages -> {
+                messages
+                    .getOrPut(s.id) { mutableListOf() }
+                    .add(record(b.with("sender" to "user", "status" to "completed")))
+                generation(s.id)
+            }
+            patchMessagesId,
+            deleteMessagesId,
+            postMessagesIdRegenerate -> {
+                val (room, items) = messages.entries.first { it.value.any { m -> m.id == s.id } }
+                val index = items.indexOfFirst { it.id == s.id }
+                if (s.op == deleteMessagesId) {
+                    items.removeAt(index)
+                    ack
+                } else {
+                    if (s.op == patchMessagesId) items[index] = Obj(items[index] + b)
+                    for (i in index..items.lastIndex) if (items[i].str("sender") == "assistant")
+                        items[i] = items[i].with("is_selected" to false)
+                    generation(room)
+                }
+            }
+            postMessagesIdSelect -> {
+                val items = messages.values.first { it.any { m -> m.id == s.id } }
+                val i = items.indexOfFirst { it.id == s.id }
+                val start = items.subList(0, i).indexOfLast { it.str("sender") == "user" } + 1
+                for (j in start..items.lastIndex) {
+                    if (items[j].str("sender") == "user") break
+                    items[j] = items[j].with("is_selected" to (j == i))
+                }
+                items[i]
+            }
+            postGenerationsIdCancel -> {
+                cancelled.add(s.id)
+                ack
+            }
+            getGenerationsId ->
+                obj(
+                    "state" to
+                        if (s.id in results) "completed"
+                        else if (s.id in cancelled) "cancelled" else "running",
+                    "result" to results[s.id],
+                )
+            getActivitiesCategories -> value(listOf(obj("id" to "photo", "name" to "摄影")))
+            postRecommendationsIdSchedule -> {
+                if (!used.add(s.id)) throw ApiError(15001)
+                val event =
+                    add(
+                        getPersonalEvents,
+                        obj(
+                            "details" to
+                                b.with("title" to (suggestions[s.id] ?: template()).str("title"))
+                        ),
+                    )
+                add(
+                    getActionsHistory,
+                    obj(
+                        "status" to "accepted",
+                        "recommendation_id" to s.id,
+                        "elapsed_seconds" to 0,
+                        "planned_event_id" to event.id,
+                    ),
+                )
+            }
+            getActionsUpcoming ->
+                value(
+                    history.filter {
+                        it.containsKey("planned_event_id") && it.str("status") == "accepted"
+                    }
+                )
+            getActivitiesTemplates ->
+                value(
+                    samples.map {
+                        obj(
+                            "id" to it.str("category_id"),
+                            "title" to it.str("title"),
+                            "category_id" to it.str("category_id"),
+                            "duration_minutes" to it.num("duration_minutes"),
+                            "instructions" to it.str("instructions"),
+                        )
+                    }
+                )
+            postActivitiesRecommendations -> {
+                val available = b.num("available_minutes")
+                val base =
+                    samples.find { it.str("title") == b.str("description") } ?: samples[sampleIndex]
+                sampleIndex = (samples.indexOf(base) + 1) % samples.size
+                val activity =
+                    if (available >= base.num("duration_minutes")) base
+                    else
+                        base.with("duration_minutes" to available, "rationale" to "按空闲时间缩短，试一小步就好。")
+                val rec = record(obj("status" to "recommended", "activity" to activity))
+                suggestions[rec.id] = activity
+                value(listOf(rec))
+            }
+            postActivitiesFavorites -> add(getActivitiesFavorites, b)
+            deleteActivitiesFavoritesId -> remove(getActivitiesFavorites)
+            postRecommendationsIdSkip,
+            postRecommendationsIdAccept -> {
+                if (!used.add(s.id)) throw ApiError(15001)
+                if (s.op == postRecommendationsIdSkip) ack
+                else
+                    add(
+                        getActionsHistory,
+                        obj(
+                            "recommendation_id" to s.id,
+                            "elapsed_seconds" to 0,
+                            "status" to "accepted",
+                        ),
+                    )
+            }
+            getActionsCurrent ->
+                progress(
+                    history.firstOrNull { it.str("status") == "running" } ?: throw ApiError(90006)
+                )
+            getActionsIdProgress -> progress(row(getActionsHistory))
+            postActionsIdStart,
+            postActionsIdResume,
+            postActionsIdPause,
+            postActionsIdComplete,
+            postActionsIdCancel -> {
+                val old = progress(row(getActionsHistory))
+                val status =
+                    when (s.op) {
+                        postActionsIdPause -> "paused"
+                        postActionsIdComplete -> "completed"
+                        postActionsIdCancel -> "cancelled"
+                        else -> "running"
+                    }
+                if (status == "running" && history.any { it.str("status") == "running" })
+                    throw ApiError(17001)
+                val updated = replace(getActionsHistory, old.with("status" to status))
+                if (status == "running") runningSince = System.nanoTime()
+                updated
+            }
+            getGrowthOverview ->
+                obj(
+                    "completed" to history.count { it.str("status") == "completed" },
+                    "active_days" to if (history.any { it.str("status") == "completed" }) 1 else 0,
+                )
+            postActionsIdFeedback,
+            postRecommendationsIdFeedback -> {
+                if (
+                    b.flag("allow_personalization") &&
+                        settings.flag("feedback_use") &&
+                        b.str("text").isNotBlank()
+                )
+                    add(
+                        getMemoriesCandidates,
+                        obj("proposed" to obj("content" to b.str("text"), "category" to "interest")),
+                    )
+                add(getFeedbackHistory, obj("entry" to b))
+            }
+            deleteFeedbackId -> remove(getFeedbackHistory)
+            postMemoriesCandidatesIdReject -> remove(getMemoriesCandidates)
+            postMemoriesCandidatesIdConfirm,
+            postMemories -> {
+                val entry =
+                    if (s.op == postMemories) b
+                    else {
+                        remove(getMemoriesCandidates)
+                        b.child("entry")
+                    }
+                add(
+                    getMemories,
+                    entry.with(
+                        "confirmed_at" to now(),
+                        "source" to if (s.op == postMemories) "manual" else "feedback",
+                    ),
+                )
+            }
+            patchMemoriesId -> replace(getMemories, Obj(row(getMemories) + b.child("entry")))
+            deleteMemoriesId -> remove(getMemories)
+            getHuaweiStatus -> obj("status" to "none", "scopes" to emptyList<String>())
+            postHuaweiAuthorize -> throw ApiError(12003)
+            getHealthTrends -> obj("points" to emptyList<Obj>())
+            getHealthOverview -> obj("values" to emptyList<Obj>())
+            postHealthManualRecords -> add(getHealthManualRecords, obj("entry" to b))
+            deleteHealthManualRecordsId -> remove(getHealthManualRecords)
+            getNotificationsUnreadCount ->
+                obj("total" to list(getNotifications).count { !it.containsKey("read_at") })
+            getNotifications ->
+                value(
+                    list(getNotifications).filter {
+                        s.query["category"] in listOf(null, it.str("category"))
+                    }
+                )
+            getNotificationsId -> row(getNotifications)
+            postNotificationsIdRead ->
+                replace(getNotifications, row(getNotifications).with("read_at" to now()))
+            postNotificationsReadAll -> {
+                list(getNotifications).replaceAll {
+                    if (
+                        s.query["category"] in listOf(null, it.str("category")) &&
+                            b.str("category") in listOf("", it.str("category"))
+                    )
+                        it.with("read_at" to now())
+                    else it
+                }
+                ack
+            }
+            deleteNotificationsId -> remove(getNotifications)
+            getFilesConfig ->
+                value(
+                    listOf("chat", "timetable", "artwork").map {
+                        obj(
+                            "purpose" to it,
+                            "max_bytes" to 5000000,
+                            "mime_types" to listOf("image/jpeg", "image/png", "image/webp"),
+                        )
+                    }
+                )
+            postFilesPrepare -> obj("file_id" to id().also { purposes[it] = b.str("purpose") })
+            getFilesId -> obj("purpose" to purposes[s.id])
+            deleteFilesId -> {
+                images.remove(s.id)
+                purposes.remove(s.id)
+                ack
+            }
+            getMemoriesId -> row(getMemories)
+            patchFeedbackId -> replace(getFeedbackHistory, Obj(row(getFeedbackHistory) + b))
+            getUsersMeOverview ->
+                obj("completeness" to obj("percent" to if (profile.isEmpty()) 0 else 20))
+            postFilesComplete -> obj("status" to "ready", "id" to b.str("file_id"))
+            getFilesIdAccess -> obj("url" to images[s.id])
+            postSemesters -> add(getSemesters, obj("details" to b))
+            getTimetable ->
+                obj(
+                    "courses" to list(getTimetable),
+                    "version" to revision,
+                    "exceptions" to list(postTimetableExceptions),
+                )
+            patchCoursesId -> replace(getTimetable, Obj(row(getTimetable) + b)).also { revision++ }
+            patchPersonalEventsId ->
+                replace(
+                    getPersonalEvents,
+                    row(getPersonalEvents).with("details" to b.child("event")),
+                )
+            getSchedulesCurrentScene -> obj("scene" to "free_time")
+            postSchedulesSuggestions -> value(emptyList<Obj>())
+            postCourses -> {
+                if (ver != revision) throw ApiError(14001)
+                revision++
+                add(getTimetable, b)
+            }
+            deleteCoursesId -> {
+                revision++
+                remove(getTimetable)
+            }
+            postTimetableExceptions -> {
+                revision++
+                add(postTimetableExceptions, b)
+            }
+            postTimetableRecognize -> record(obj("version" to revision))
+            getTimetableImportsId ->
+                obj(
+                    "id" to s.id,
+                    "version" to revision,
+                    "status" to "ready",
+                    "courses" to
+                        listOf(
+                            obj(
+                                "name" to "摄影基础",
+                                "id" to "sample",
+                                "times" to
+                                    listOf(
+                                        obj(
+                                            "weekday" to 2,
+                                            "first_slot" to 1,
+                                            "last_slot" to 2,
+                                            "weeks" to listOf(1, 2, 3),
+                                        )
+                                    ),
+                            )
+                        ),
+                    "issues" to listOf(obj("field" to "示例课表", "reason" to "演示使用固定课程，请核对节次")),
+                    "diff" to obj("absent" to list(getTimetable).map { it.id }),
+                )
+            postTimetableImport -> {
+                if (ver != revision) throw ApiError(14001)
+                if (b.str("mode") == "replace") list(getTimetable).clear()
+                b.list("courses").forEach { add(getTimetable, it) }
+                revision++
+                ack
+            }
+            postSchedulesCheckConflicts ->
+                obj(
+                    "conflicts" to
+                        list(getPersonalEvents).filter {
+                            it.child("details").str("start") < b.str("end") &&
+                                it.child("details").str("end") > b.str("start")
+                        }
+                )
+            postPersonalEvents -> add(getPersonalEvents, obj("details" to b.child("event")))
+            deletePersonalEventsId -> remove(getPersonalEvents)
+            getPersonalEvents ->
+                value(
+                    list(getPersonalEvents).filter {
+                        val date = it.child("details").str("start").take(10)
+                        val requested = s.query["start_date"].orEmpty()
+                        date == requested ||
+                            it.child("details").containsKey("repeat") && date <= requested
+                    }
+                )
+            else -> if (s.op.method == "GET") value(list(s.op)) else throw ApiError(90006)
+        }
+    }
+}

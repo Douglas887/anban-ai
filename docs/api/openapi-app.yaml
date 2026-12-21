@@ -3873,8 +3873,9 @@ paths:
                 data:
                   file_id: file_id_01
                   mode: local
-                  upload_url: /api/v1/files/upload
+                  upload_url: /api/v1/files/upload?file_id=file_id_01&upload_token=short_lived_mock_token
                   method: POST
+                  headers: {'Content-Type': application/octet-stream}
                   expires_at: '2026-12-16T10:00:00+08:00'
                 request_id: req_01
         default:
