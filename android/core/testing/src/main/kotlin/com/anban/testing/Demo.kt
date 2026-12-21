@@ -14,6 +14,41 @@ import kotlinx.serialization.json.*
 class Demo : Gateway {
     private var user = empty
     private var profile = empty
+    private var careConfigured = false
+    private val interests =
+        listOf(
+                Triple("音乐艺术", "photography", "摄影"),
+                Triple("音乐艺术", "music", "音乐"),
+                Triple("音乐艺术", "drawing", "绘画"),
+                Triple("运动健身", "running", "跑步"),
+                Triple("运动健身", "basketball", "篮球"),
+                Triple("运动健身", "cycling", "骑行"),
+                Triple("户外自然", "hiking", "徒步"),
+                Triple("户外自然", "camping", "露营"),
+                Triple("户外自然", "travel", "旅行"),
+                Triple("阅读学习", "reading", "阅读"),
+                Triple("阅读学习", "writing", "写作"),
+                Triple("阅读学习", "languages", "外语"),
+                Triple("生活休闲", "cooking", "美食"),
+                Triple("生活休闲", "movies", "电影"),
+                Triple("生活休闲", "games", "游戏"),
+                Triple("科技探索", "programming", "编程"),
+                Triple("科技探索", "robotics", "机器人"),
+                Triple("科技探索", "digital", "数码"),
+                Triple("社交实践", "volunteering", "志愿服务"),
+                Triple("社交实践", "clubs", "社团活动"),
+            )
+            .map { (category, id, name) -> obj("id" to id, "name" to name, "category" to category) }
+    private val goals =
+        listOf(
+                "regular_sleep" to "规律作息",
+                "daily_activity" to "增加日常活动",
+                "explore_interests" to "探索兴趣",
+                "reading_habit" to "培养阅读习惯",
+                "relaxation" to "学会放松",
+                "campus_life" to "丰富校园生活",
+            )
+            .map { (id, name) -> obj("id" to id, "name" to name) }
     private var settings =
         obj("feedback_use" to false, "preview" to "summary", "push_enabled" to false)
     private var care =
@@ -156,6 +191,7 @@ class Demo : Gateway {
     override suspend fun clear() {
         user = empty
         profile = empty
+        careConfigured = false
         lists.clear()
         messages.clear()
         events.clear()
@@ -241,22 +277,26 @@ class Demo : Gateway {
             getUsersMeSettings -> settings
             patchUsersMeSettings -> Obj(settings + b).also { settings = it }
             getCareSettings -> care
-            patchCareSettings -> Obj((care + b).filterValues { it != JsonNull }).also { care = it }
-            getGoals,
-            getInterests ->
-                value(
-                    listOf(
-                        obj("id" to "photo", "name" to "摄影"),
-                        obj("id" to "music", "name" to "音乐"),
-                    )
-                )
+            patchCareSettings ->
+                Obj((care + b).filterValues { it != JsonNull }).also {
+                    care = it
+                    careConfigured = true
+                }
+            getGoals -> value(goals)
+            getInterests -> value(interests)
             putUsersMeGoals,
             putUsersMeInterests -> {
                 val items =
                     list(if (s.op == putUsersMeGoals) getUsersMeGoals else getUsersMeInterests)
                 items.clear()
-                b["custom"]!!.jsonArray.forEach { items.add(record(obj("name" to it))) }
-                b["preset_ids"]!!.jsonArray.forEach { items.add(obj("id" to it, "name" to it)) }
+                val catalog = if (s.op == putUsersMeGoals) goals else interests
+                val ids = b.getValue("preset_ids").jsonArray.map { it.jsonPrimitive.content }
+                items.addAll(catalog.filter { it.id in ids })
+                b.getValue("custom").jsonArray.forEach {
+                    val name = it.jsonPrimitive.content.trim()
+                    if (items.none { tag -> tag.str("name").equals(name, ignoreCase = true) })
+                        items.add(record(obj("name" to name)))
+                }
                 value(items)
             }
             postConversations -> add(getConversations, b.with("kind" to "topic"))
@@ -490,8 +530,24 @@ class Demo : Gateway {
             }
             getMemoriesId -> row(getMemories)
             patchFeedbackId -> replace(getFeedbackHistory, Obj(row(getFeedbackHistory) + b))
-            getUsersMeOverview ->
-                obj("completeness" to obj("percent" to if (profile.isEmpty()) 0 else 20))
+            getUsersMeOverview -> {
+                val selected = list(getUsersMeInterests)
+                val targets = list(getUsersMeGoals)
+                var percent = 0
+                if (profile.str("nickname").isNotBlank() || profile.str("grade").isNotBlank())
+                    percent += 20
+                if (selected.isNotEmpty()) percent += 25
+                if (targets.isNotEmpty()) percent += 20
+                if (profile.str("wake_time").isNotBlank() && profile.str("sleep_time").isNotBlank())
+                    percent += 15
+                if (careConfigured) percent += 20
+                obj(
+                    "profile" to profile,
+                    "interests" to selected,
+                    "goals" to targets,
+                    "completeness" to obj("percent" to percent),
+                )
+            }
             postFilesComplete -> obj("status" to "ready", "id" to b.str("file_id"))
             getFilesIdAccess -> obj("url" to images[s.id])
             postSemesters -> add(getSemesters, obj("details" to b))

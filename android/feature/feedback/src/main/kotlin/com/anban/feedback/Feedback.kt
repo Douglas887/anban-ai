@@ -34,7 +34,13 @@ fun Feedback(vm: ClientModel, go: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     var use by remember { mutableStateOf(false) }
     var tags by remember { mutableStateOf(setOf<String>()) }
-    Page("感觉怎么样？", "不想回答也没关系。长期记忆会另外征求你的同意。") {
+    val completed = target.str("status") == "completed"
+    Page(if (completed) "" else "感觉怎么样？") {
+        if (completed) {
+            key(target.id) { ExplorationProgress(vm, celebrating = true) }
+            Title("感觉怎么样？")
+        }
+        Hint("不想回答也没关系。长期记忆会另外征求你的同意。")
         Panel {
             Heading("给这次行动打分")
             val tick = selectionTick()

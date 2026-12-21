@@ -52,6 +52,9 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
             focus.clearFocus()
             section = it
         }
+        if ((section == 0 && recs == null) || section == 2) {
+            ExplorationProgress(vm)
+        }
         if (section == 0) {
             Panel {
                 Heading("现在有多少空闲？")
@@ -188,21 +191,13 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
                 }
             }
         }
-        if (section == 2)
-            Load(vm, getGrowthOverview) { g ->
-                Panel(sage) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Outlined.EmojiEvents, null, tint = pine)
-                        Text(
-                            "已完成 ${g.obj().num("completed")} 次   ·   活跃 ${g.obj().num("active_days")} 天",
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    Load(vm, getAchievements) { a -> a.rows().forEach { Text(it.str("name")) } }
+        if (section == 2) {
+            Load(vm, getAchievements) { a ->
+                if (a.rows().isNotEmpty()) Panel(sage) {
+                    Heading("已获得的成就")
+                    a.rows().forEach { Text(it.str("name")) }
                 }
             }
+        }
     }
 }
