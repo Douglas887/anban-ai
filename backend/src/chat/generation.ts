@@ -5,7 +5,7 @@ import {ApiError} from '../auth/store';
 import {ChatService} from './service';
 import {applyEvent,emptyOutput,Block,outputText} from './protocol';
 import {json} from './access';
-export type ChatContext={feedback?:unknown[];memories?:MemoryView[];task_id:string;now:string;timezone:string;history:{role:string;text:string}[];input:{role:'user';text:string};images?:{url:string;expires_at:string}[]};
+export type ChatContext={attempt?:number;feedback?:unknown[];memories?:MemoryView[];task_id:string;now:string;timezone:string;history:{role:string;text:string}[];input:{role:'user';text:string};images?:{url:string;expires_at:string}[]};
 export interface ChatProvider{images?:boolean;generate(context:ChatContext,signal:AbortSignal):AsyncIterable<unknown>;}
 export class GenerationRunner{
  readonly queue:Queue;private worker:Worker;private closing=false;private active=new Map<string,AbortController>();private shutdown?:Promise<void>;
@@ -48,7 +48,7 @@ export class GenerationRunner{
     const history=bounded.map(({role,text})=>({role,text}));
     const attachments=await tx.message_attachments.findMany({where:{message_id:task.input.id},orderBy:{position:'asc'}});await this.chat.attachments(tx,user,attachments.map(a=>a.file_id));
     const settings=await tx.user_settings.findUnique({where:{user_id:user}});
-    return {attempt:next,actor:{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id},fileIds:attachments.map(a=>a.file_id),context:{...(feedback?{feedback:feedback.records}:{}),...(memory?{memories:memory.memories}:{}),task_id:id,now:this.chat.clock().toISOString(),timezone:settings?.timezone??'Asia/Shanghai',history,input:{role:'user' as const,text:task.input.body??''}}};
+    return {attempt:next,actor:{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id},fileIds:attachments.map(a=>a.file_id),context:{attempt:next,...(feedback?{feedback:feedback.records}:{}),...(memory?{memories:memory.memories}:{}),task_id:id,now:this.chat.clock().toISOString(),timezone:settings?.timezone??'Asia/Shanghai',history,input:{role:'user' as const,text:task.input.body??''}}};
    });
    if(!claim){if(job&&lockToken){await job.moveToDelayed(Date.now()+100,lockToken);throw new DelayedError();}return;}attempt=claim.attempt;this.active.set(id,controller);
    let checking=false;heartbeat=setInterval(()=>{if(checking)return;checking=true;void this.chat.access.user(user,async tx=>{

@@ -44,6 +44,19 @@ export class ChatService{
   if(this.memory&&task.memory_version!==null)await this.memory.verifyGeneration(tx,user,task.memory_version,task.memory_valid_until);
   if(task.conversation.content_epoch!==task.conversation_epoch||task.input.version!==task.input_version||task.input.deleted_at||task.conversation.deleted_at)return changed();
  }
+ async aiAuthority(id:string,attempt:number){
+  const owner=await this.db.ai_generation_tasks.findUnique({where:{id},select:{conversation:{select:{user_id:true}}}});if(!owner)return missing();
+  const user=owner.conversation.user_id;
+  return this.access.user(user,async tx=>{
+   const task=await this.rawTask(tx,user,id);
+   if(task.state!=='running'||!Number.isSafeInteger(attempt)||attempt<=0||task.attempt!==attempt||!task.lease_until||+task.lease_until<=Date.now())return changed();
+   await this.verifyTask(tx,user,task);
+   const session=await tx.user_sessions.findUniqueOrThrow({where:{id:task.requested_session_id}});
+   const expires_at=Math.min(Date.now()+120000,+session.expires_at,+session.absolute_expires_at,+task.lease_until);
+   if(expires_at<=Date.now())return changed();
+   return {sub:user,task_id:task.id,grant_version:task.attempt,expires_at};
+  });
+ }
  async taskView(tx:Tx,user:string,id:string){const t=await this.rawTask(tx,user,id);return {id:t.id,message_id:t.input_message_id,state:t.state,last_event_id:t.last_event_id,...(t.error_code?{error_code:t.error_code}:{}),...(t.result?{result:this.messageView(t.result)}:{})};}
  task(token:string,id:string){return this.access.read(token,(tx,user)=>this.taskView(tx,user,id));}
  async attachments(tx:Tx,user:string,ids:string[]){

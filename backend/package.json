@@ -10,7 +10,8 @@
     "test:integration": "npm run build && node scripts/test-integration.mjs",
     "prisma:validate": "prisma validate",
     "prisma:generate": "prisma generate",
-    "db:migrate": "prisma migrate deploy"
+    "db:migrate": "prisma migrate deploy",
+    "test:ai-interop": "npm run build && node scripts/test-ai-interop.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

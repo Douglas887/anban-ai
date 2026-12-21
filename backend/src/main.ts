@@ -21,9 +21,11 @@ import {HealthService} from './health/service';
 import {CalendarService} from './calendar/service';
 import {ChatService} from './chat/service';
 import {FileService} from './files/service';
+import {readAiConfig} from './ai/config';
+import {AiChatProvider} from './ai/chat';
 import {resolve} from 'node:path';
 async function main(){
- const c=config(process.env),infra=new Infrastructure(c.REDIS_URL);
+ const c=config(process.env),aiConfig=readAiConfig(process.env),infra=new Infrastructure(c.REDIS_URL);
  let huawei:HuaweiService|undefined;
  let calendar:CalendarService|undefined;
  let chat:ChatService|undefined;
@@ -44,7 +46,8 @@ async function main(){
   const push=new PushService(infra.db,auth,new Map(),cipher,()=>new Date(),async(tx,user,source)=>!!await care.resolve(tx,user,source),(tx,user,id)=>care.verifyDelivery(tx,user,id));
   const notifications=new NotificationService(infra.db,auth,push,()=>new Date(),care.sources);
   careQueue=new CareScheduler(care,infra.redis,push);
-  chat=new ChatService(infra.db,auth,infra.redis,undefined,()=>new Date(),(actor,id)=>files.accessForActor(actor,id),memory,feedback,care);
+  const aiProvider=aiConfig?new AiChatProvider(aiConfig,(id,attempt)=>chat!.aiAuthority(id,attempt)):undefined;
+  chat=new ChatService(infra.db,auth,infra.redis,aiProvider,()=>new Date(),(actor,id)=>files.accessForActor(actor,id),memory,feedback,care);
   @Module({imports:[createModule(auth,new ProfileService(infra.db,auth,infra.redis,feedback),huawei,health,calendar,chat,files,memory,activity,feedback,notifications),ScheduleModule.forRoot()],providers:[{provide:CareScheduler,useValue:careQueue},{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
   class Root{}
   const app=await NestFactory.create(Root);
