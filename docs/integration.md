@@ -12,6 +12,15 @@
 
 `dev`原有后端停在API05，本轮没有采用它覆盖最新后端。原模块分支及main不改；联调分支保留三者的提交历史。
 
+整合提交为`a7c92e9`，三个源提交均已验证为其祖先。三方首次切换可执行：
+
+```powershell
+git fetch origin
+git switch --track origin/lmk/integration
+```
+
+已有本地联调分支时直接切换并`git pull --ff-only`；切换前保留自己的未提交改动，不使用强制覆盖。该分支用于后续联调，不替代各模块自己的开发分支。
+
 ## 本地启动与检查
 
 先分别阅读[后端](../backend/README.md)、[AI](../ai/README.md)、[Android](../android/README.md)的环境说明。各模块凭据独立保存在本机忽略文件，不提交或互相复用密钥。
