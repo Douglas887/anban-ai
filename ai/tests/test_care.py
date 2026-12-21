@@ -322,3 +322,42 @@ async def test_time_zone_and_no_forced_questions(api):
     for opening in choices["opening"]["enum"]:
         for invitation in choices["invitation"]["enum"]:
             assert (opening + invitation).count("？") <= 1
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"measured_at": "2026-12-16T06:00:00+08:00"},
+        {"synced_at": "2026-12-16T07:30:00+08:00"},
+        {"value": 23.5},
+    ],
+)
+@pytest.mark.parametrize("via_tool", [True, False])
+async def test_calibration_health_update_requires_current_data(api, changes, via_tool):
+    health = HEALTH | {"values": [VALUE | changes]}
+    api.results[T03] = health
+    ctx = {"tools": [T03]} if via_tool else {"health": health}
+    assert await api.post("health_update", ctx=ctx) == {
+        "send": False,
+        "reason_code": "insufficient_data",
+    }
+    assert await api.post(reason="health_check_in", ctx=ctx, status=409) == 90004
+    assert not api.model.called
+
+
+async def test_calibration_update_expires_during_composition(api, monkeypatch):
+    from anban_ai import care
+
+    clock = [asyncio.get_running_loop().time()]
+    monkeypatch.setattr(care, "monotonic", lambda: clock[0])
+    original = api.model.side_effect
+
+    def slow(*args, **kwargs):
+        result = original(*args, **kwargs)
+        clock[0] += 5
+        return result
+
+    api.model.side_effect = slow
+    api.results[T03] = HEALTH | {"values": [VALUE | {"synced_at": "2026-12-16T09:25:02+08:00"}]}
+    await api.post(reason="health_check_in", ctx={"tools": [T03]}, status=409)
+    assert api.model.await_count == 1

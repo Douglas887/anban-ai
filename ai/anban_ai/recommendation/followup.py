@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from .constraints import NEGATIVE, UNSUPPORTED
+from .discovery import CHANGE, CHOOSE_TOPIC, CONTINUE
 from .evidence import LABEL, PLACE, REJECTED, interest_fact, profile
 from .features import clean, describe, duration_seconds
 from .session import previous_requests, resolve
@@ -60,11 +61,13 @@ def _previous(history: list[dict]) -> tuple[list[Option], int | None, bool]:
         turn = turns[i]
         if turn["role"] != "assistant":
             continue
-        if turn["text"].startswith(_CLARIFY):
-            clarifying = True
-            continue
-        if turn["text"].startswith("上条建议中，"):
-            continue
+        # An explanation and a fresh recommendation may share one API11 turn.
+        if not _HEADER.search(turn["text"]):
+            if turn["text"].startswith(_CLARIFY):
+                clarifying = True
+                continue
+            if turn["text"].startswith("上条建议中，"):
+                continue
         request = turns[i - 1] if i else {}
         index = len(history) - len(turns) + i - 1 if request.get("role") == "user" else None
         return _options(turn["text"]), index, clarifying
@@ -92,6 +95,23 @@ def is_followup(text: str, history: list[dict]) -> bool:
             and (_ORDINAL.search(text) or any(o.title in text for o in options))
         )
     )
+
+
+def direction_request(text: str, history: list[dict]) -> tuple[str, str]:
+    """Resolve a short direction choice using validated labels, never replay card text."""
+    line = clean(text)
+    same = CONTINUE.fullmatch(line)
+    if not same and not CHANGE.fullmatch(line):
+        return text, ""
+    options, _, _ = _previous(history)
+    if not options and not same:
+        return text, ""
+    topics = {topic for option in options for topic in describe(option.title, "").topics}
+    if same:
+        if len(topics) != 1:
+            return text, CHOOSE_TOPIC
+        return f"只推荐{LABEL[next(iter(topics))]}活动", ""
+    return text + "".join("，不要" + LABEL[t] for t in sorted(topics)), ""
 
 
 def explain(text: str, history: list[dict], context: dict) -> str:

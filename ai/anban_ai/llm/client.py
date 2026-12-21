@@ -86,6 +86,21 @@ def _trace(provider: Provider) -> Iterator[_Call]:
         )
 
 
+def _attach_images(body: dict, images: list[bytes] | None) -> None:
+    if images:
+        # The service supplies decoded and sanitized PNGs, never external access URLs.
+        last = body["messages"][-1]
+        if last["role"] != "user":
+            raise ValueError("图片仅支持用户消息")
+        parts = [{"type": "text", "text": last["content"]}]
+        for image in images:
+            encoded = base64.b64encode(image).decode("ascii")
+            parts.append(
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}
+            )
+        last["content"] = parts
+
+
 class LLMClient:
     """One connection pool for the selected model. Use as an async context manager."""
 
@@ -162,10 +177,13 @@ class LLMClient:
             result = await self._complete(call, body)
             return Generation(result.text, call.metadata(result.finish_reason))
 
-    async def stream(self, messages: Messages, **options) -> AsyncIterator[StreamEvent]:
+    async def stream(
+        self, messages: Messages, *, images: list[bytes] | None = None, **options
+    ) -> AsyncIterator[StreamEvent]:
         body = openai_compat.payload_for(
             self.provider, messages, GenerationOptions(**options), stream=True
         )
+        _attach_images(body, images)
         with _trace(self.provider) as call:
             async with aclosing(self._pieces(call, body)) as pieces:
                 async for piece in pieces:
@@ -182,18 +200,7 @@ class LLMClient:
     ) -> Generation[Any]:
         spec = StructuredOutput(schema, self.provider.structured_mode)
         body = openai_compat.payload_for(self.provider, messages, GenerationOptions(**options))
-        if images:
-            # The service supplies decoded and sanitized PNGs, never external access URLs.
-            last = body["messages"][-1]
-            if last["role"] != "user":
-                raise ValueError("图片仅支持用户消息")
-            parts = [{"type": "text", "text": last["content"]}]
-            for image in images:
-                encoded = base64.b64encode(image).decode("ascii")
-                parts.append(
-                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}
-                )
-            last["content"] = parts
+        _attach_images(body, images)
         body["messages"].insert(0, {"role": "system", "content": spec.instruction})
         if spec.response_format:
             body["response_format"] = spec.response_format

@@ -29,6 +29,14 @@ class Settings(BaseSettings):
     tools_service_token: SecretStr = SecretStr("")
     timetable_model: str = ""
     timetable_image_hosts: str = ""
+    chat_vision_model: str = ""
+    chat_image_hosts: str = ""
+
+    @property
+    def chat_hosts(self) -> frozenset[str]:
+        return frozenset(
+            host.strip().lower() for host in self.chat_image_hosts.split(",") if host.strip()
+        )
 
     @property
     def image_hosts(self) -> frozenset[str]:
