@@ -1,0 +1,1076 @@
+generator client {
+ provider = "prisma-client-js"
+}
+datasource db {
+ provider = "mysql"
+ url = env("DATABASE_URL")
+}
+model users {
+ care_tasks care_tasks[]
+ notifications notifications[]
+ id String @id @db.VarChar(36)
+ public_id String @unique @db.VarChar(36)
+ username String @unique @db.VarChar(32)
+ password_hash String @db.VarChar(255)
+ status String @default("active") @db.VarChar(16)
+ auth_version Int @default(0)
+ feedback_version Int @default(0)
+ feedback_forget_before DateTime? @db.DateTime(3)
+ feedback user_feedback[]
+ memory_version Int @default(0)
+ memory_forget_before DateTime? @db.DateTime(3)
+ onboarding_status String @default("pending") @db.VarChar(16)
+ onboarding_step String? @db.VarChar(40)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ activity_recommendations activity_recommendations[]
+ actions user_activities[] @relation("action_owner")
+ running_action user_activities? @relation("running_owner")
+ activity_favorites activity_favorites[]
+ user_achievements user_achievements[]
+ memories user_memories[]
+ memory_candidates memory_candidates[]
+ devices user_devices[]
+ sessions user_sessions[]
+ roles user_roles[]
+ logs login_logs[]
+ profile user_profiles?
+ settings user_settings?
+ interests user_interests[]
+ goals user_goals[]
+ files files[]
+ idempotency idempotency_records[]
+ external_authorizations external_authorizations[]
+ health_summaries health_daily_summaries[]
+ health_baselines health_baselines[]
+ health_corrections health_record_corrections[]
+ manual_health_records manual_health_records[]
+ semesters semesters[]
+ personal_events personal_events[]
+ schedule_changes schedule_change_logs[]
+ conversations conversations[] @relation("conversation_owner")
+ main_conversation conversations? @relation("main_owner")
+}
+model roles {
+ id Int @id @default(autoincrement())
+ code String @unique @db.VarChar(24)
+ users user_roles[]
+}
+model user_roles {
+ user_id String @db.VarChar(36)
+ role_id Int
+ user users @relation(fields:[user_id],references:[id])
+ role roles @relation(fields:[role_id],references:[id])
+ @@id([user_id,role_id])
+ @@index([role_id])
+}
+model user_devices {
+ push_devices push_devices[]
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ installation_key String @db.VarChar(64)
+ label String @db.VarChar(80)
+ last_seen_at DateTime @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ sessions user_sessions[]
+ @@unique([user_id,installation_key])
+}
+model user_sessions {
+ push_devices push_devices[]
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ device_id String @db.VarChar(36)
+ auth_version Int
+ refresh_hash String @unique @db.VarChar(64)
+ expires_at DateTime @db.DateTime(3)
+ absolute_expires_at DateTime @db.DateTime(3)
+ revoked_at DateTime? @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ device user_devices @relation(fields:[device_id],references:[id])
+ @@index([user_id,revoked_at])
+}
+model login_logs {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ result String @db.VarChar(24)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@index([user_id,created_at])
+}
+model user_profiles {
+ user_id String @id @db.VarChar(36)
+ nickname String? @db.VarChar(64)
+ avatar_file_id String? @db.VarChar(36)
+ grade String? @db.VarChar(32)
+ bio String? @db.Text
+ wake_time String? @db.VarChar(5)
+ sleep_time String? @db.VarChar(5)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ avatar files? @relation(fields:[avatar_file_id],references:[id],onDelete:Restrict)
+ @@index([avatar_file_id])
+}
+model interest_categories {
+ id String @id @db.VarChar(64)
+ name String @db.VarChar(64)
+ interests interests[]
+}
+model interests {
+ id String @id @db.VarChar(64)
+ category_id String @db.VarChar(64)
+ name String @db.VarChar(80)
+ category interest_categories @relation(fields:[category_id],references:[id])
+ selected user_interests[]
+ @@unique([category_id,name])
+}
+model user_interests {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ interest_id String? @db.VarChar(64)
+ custom_name String? @db.VarChar(80)
+ normalized_name String @db.VarChar(80)
+ user users @relation(fields:[user_id],references:[id])
+ interest interests? @relation(fields:[interest_id],references:[id],onDelete:Restrict,onUpdate:Restrict)
+ @@unique([user_id,normalized_name])
+ @@index([interest_id])
+}
+model goals {
+ id String @id @db.VarChar(64)
+ name String @unique @db.VarChar(160)
+ selected user_goals[]
+}
+model user_goals {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ goal_id String? @db.VarChar(64)
+ custom_text String? @db.VarChar(160)
+ normalized_name String @db.VarChar(160)
+ user users @relation(fields:[user_id],references:[id])
+ goal goals? @relation(fields:[goal_id],references:[id],onDelete:Restrict,onUpdate:Restrict)
+ @@unique([user_id,normalized_name])
+ @@index([goal_id])
+}
+model user_settings {
+ user_id String @id @db.VarChar(36)
+ timezone String @default("Asia/Shanghai") @db.VarChar(64)
+ preview String @default("summary") @db.VarChar(16)
+ push_enabled Boolean @default(false)
+ feedback_use Boolean @default(false)
+ care_enabled Boolean @default(false)
+ care_types Json @default("[]")
+ care_version Int @default(1)
+ care_configured Boolean @default(false)
+ daily_limit Int @default(3)
+ min_gap_min Int @default(120)
+ quiet_start String? @default("23:00") @db.VarChar(5)
+ quiet_end String? @default("07:00") @db.VarChar(5)
+ paused_until DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+}
+model files {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ storage String @db.VarChar(16)
+ object_key String @db.VarChar(255)
+ mime String @db.VarChar(100)
+ size_bytes BigInt
+ status String @default("temporary") @db.VarChar(20)
+ purpose String @db.VarChar(24)
+ keep_original Boolean @default(false)
+ expires_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ profiles user_profiles[]
+ timetable_import_files timetable_import_files[]
+ message_attachments message_attachments[]
+ references file_references[]
+ sha256 String? @db.Char(64)
+ @@unique([storage,object_key])
+ @@index([user_id,status])
+}
+model idempotency_records {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ operation String @db.VarChar(96)
+ idem_key String @db.VarChar(36)
+ request_digest String @db.VarChar(64)
+ result Json
+ resource_kind String? @db.VarChar(24)
+ resource_id String? @db.VarChar(36)
+ expires_at DateTime @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@unique([user_id,operation,idem_key])
+ @@index([expires_at])
+ @@index([user_id,resource_kind,resource_id])
+}
+model external_authorizations {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ provider String @default("huawei") @db.VarChar(32)
+ status String @default("none") @db.VarChar(20)
+ scopes Json @default("[]")
+ generation Int @default(0)
+ flow_version Int @default(0)
+ last_synced_at DateTime? @db.DateTime(3)
+ revoked_at DateTime? @db.DateTime(3)
+ cleanup_job_id String? @unique @db.VarChar(36)
+ cleanup_status String? @db.VarChar(20)
+ cleanup_mode String? @db.VarChar(8)
+ cleanup_generation Int?
+ cleanup_error Int?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ credentials authorization_credentials?
+ batches health_sync_batches[]
+ cleanups authorization_cleanup_tasks[]
+ health_sources health_data_sources[]
+ @@unique([user_id,provider])
+}
+model authorization_credentials {
+ authorization_id String @id @db.VarChar(36)
+ access_cipher String @db.Text
+ refresh_cipher String? @db.Text
+ key_ref String @db.VarChar(128)
+ expires_at DateTime @db.DateTime(3)
+ authorization external_authorizations @relation(fields:[authorization_id],references:[id])
+}
+model authorization_cleanup_tasks {
+ id String @id @db.VarChar(36)
+ authorization_id String @db.VarChar(36)
+ generation Int
+ mode String @db.VarChar(8)
+ status String @default("queued") @db.VarChar(20)
+ error_code Int?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ authorization external_authorizations @relation(fields:[authorization_id],references:[id])
+ @@index([status,updated_at])
+}
+model health_sync_batches {
+ id String @id @db.VarChar(36)
+ authorization_id String @db.VarChar(36)
+ generation Int
+ trigger_type String @db.VarChar(20)
+ phase String @db.VarChar(20)
+ status String @default("queued") @db.VarChar(20)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ authorization external_authorizations @relation(fields:[authorization_id],references:[id])
+ tasks health_sync_tasks[]
+ @@index([authorization_id,created_at])
+}
+model health_sync_tasks {
+ id String @id @db.VarChar(36)
+ batch_id String @db.VarChar(36)
+ metric String @db.VarChar(24)
+ phase String @db.VarChar(20)
+ range_start DateTime @db.DateTime(3)
+ range_end DateTime @db.DateTime(3)
+ state String @default("queued") @db.VarChar(20)
+ cursor_value String? @db.Text
+ attempts Int @default(0)
+ error_code Int?
+ covered_from DateTime? @db.DateTime(3)
+ covered_to DateTime? @db.DateTime(3)
+ last_success_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ batch health_sync_batches @relation(fields:[batch_id],references:[id])
+ logs health_sync_logs[]
+ @@unique([batch_id,metric,phase])
+ @@index([state,updated_at])
+}
+model health_sync_logs {
+ id String @id @db.VarChar(36)
+ task_id String @db.VarChar(36)
+ attempt Int
+ status String @db.VarChar(20)
+ received Int @default(0)
+ applied Int @default(0)
+ error_code Int?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ finished_at DateTime? @db.DateTime(3)
+ task health_sync_tasks @relation(fields:[task_id],references:[id])
+ @@unique([task_id,attempt])
+}
+
+model health_data_sources {
+ activity_links activity_health_links[]
+ id String @id @db.VarChar(36)
+ authorization_id String @db.VarChar(36)
+ source_key String @db.VarChar(64)
+ device_label String? @db.VarChar(96)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ authorization external_authorizations @relation(fields:[authorization_id],references:[id])
+ sleep sleep_records[]
+ heart_rate heart_rate_records[]
+ steps step_records[]
+ activities activity_records[]
+ corrections health_record_corrections[]
+ @@unique([authorization_id,source_key])
+}
+model sleep_records {
+ id String @id @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ record_key String @db.VarChar(64)
+ upstream_id String? @db.VarChar(160)
+ measured_at DateTime @db.DateTime(3)
+ ends_at DateTime? @db.DateTime(3)
+ source_offset_min Int?
+ synced_at DateTime @default(now()) @db.DateTime(3)
+ generation Int
+ version Int @default(1)
+ current_correction_id String? @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@unique([source_id,record_key])
+ @@index([source_id,measured_at])
+ duration_sec Int
+ stages Json?
+ @@index([ends_at,source_id])
+}
+model heart_rate_records {
+ id String @id @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ record_key String @db.VarChar(64)
+ upstream_id String? @db.VarChar(160)
+ measured_at DateTime @db.DateTime(3)
+ ends_at DateTime? @db.DateTime(3)
+ source_offset_min Int?
+ synced_at DateTime @default(now()) @db.DateTime(3)
+ generation Int
+ version Int @default(1)
+ current_correction_id String? @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@unique([source_id,record_key])
+ @@index([source_id,measured_at])
+ bpm Int
+}
+model step_records {
+ id String @id @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ record_key String @db.VarChar(64)
+ upstream_id String? @db.VarChar(160)
+ measured_at DateTime @db.DateTime(3)
+ ends_at DateTime? @db.DateTime(3)
+ source_offset_min Int?
+ synced_at DateTime @default(now()) @db.DateTime(3)
+ generation Int
+ version Int @default(1)
+ current_correction_id String? @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@unique([source_id,record_key])
+ @@index([source_id,measured_at])
+ steps Int
+}
+model activity_records {
+ id String @id @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ record_key String @db.VarChar(64)
+ upstream_id String? @db.VarChar(160)
+ measured_at DateTime @db.DateTime(3)
+ ends_at DateTime? @db.DateTime(3)
+ source_offset_min Int?
+ synced_at DateTime @default(now()) @db.DateTime(3)
+ generation Int
+ version Int @default(1)
+ current_correction_id String? @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@unique([source_id,record_key])
+ @@index([source_id,measured_at])
+ activity_type String @db.VarChar(48)
+ distance_m Decimal? @db.Decimal(16,4)
+ duration_sec Int?
+}
+model health_daily_summaries {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ local_day DateTime @db.Date
+ timezone String @db.VarChar(64)
+ metric String @db.VarChar(24)
+ unit String @db.VarChar(16)
+ value Decimal? @db.Decimal(16,4)
+ stats Json?
+ sample_count Int @default(0)
+ coverage String @default("missing") @db.VarChar(20)
+ revision Int @default(1)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@unique([user_id,metric,local_day])
+}
+model health_baselines {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ metric String @db.VarChar(24)
+ as_of_day DateTime @db.Date
+ window_days Int
+ cutoff_min Int @default(1440)
+ mean_value Decimal? @db.Decimal(16,4)
+ valid_days Int @default(0)
+ change_label String @default("insufficient_data") @db.VarChar(32)
+ computed_at DateTime @default(now()) @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@unique([user_id,metric,as_of_day,window_days,cutoff_min])
+}
+model health_record_corrections {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ metric String @db.VarChar(24)
+ record_id String @db.VarChar(36)
+ generation Int
+ kind String @db.VarChar(16)
+ value Decimal? @db.Decimal(16,4)
+ note String? @db.Text
+ version Int @default(1)
+ record_version Int
+ is_current Boolean @default(true)
+ revoked_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@index([source_id,metric,record_id])
+ @@index([source_id,generation])
+ @@index([user_id,created_at,id])
+}
+model manual_health_records {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ kind String @db.VarChar(20)
+ at DateTime @db.DateTime(3)
+ duration_minutes Int?
+ description String? @db.Text
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@index([user_id,at,id])
+}
+
+model semesters {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ name String @db.VarChar(80)
+ starts_on DateTime @db.Date
+ weeks Int
+ timezone String @db.VarChar(64)
+ version Int @default(1)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ slots class_time_slots[]
+ courses courses[]
+ imports timetable_import_tasks[]
+ @@unique([user_id,starts_on])
+}
+model class_time_slots {
+ id String @id @db.VarChar(36)
+ semester_id String @db.VarChar(36)
+ slot_no Int
+ starts_at String @db.Char(5)
+ ends_at String @db.Char(5)
+ semester semesters @relation(fields:[semester_id],references:[id])
+ first_schedules course_schedules[] @relation("calendar_first_slot")
+ last_schedules course_schedules[] @relation("calendar_last_slot")
+ @@unique([semester_id,slot_no])
+}
+model courses {
+ id String @id @db.VarChar(36)
+ semester_id String @db.VarChar(36)
+ name String @db.VarChar(100)
+ teacher String? @db.VarChar(64)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ semester semesters @relation(fields:[semester_id],references:[id])
+ schedules course_schedules[]
+ @@index([semester_id,name])
+}
+model course_schedules {
+ id String @id @db.VarChar(36)
+ course_id String @db.VarChar(36)
+ position Int
+ active_position Int?
+ weekday Int
+ first_slot_id String @db.VarChar(36)
+ last_slot_id String @db.VarChar(36)
+ weeks Json
+ location String? @db.VarChar(128)
+ archived_at DateTime? @db.DateTime(3)
+ course courses @relation(fields:[course_id],references:[id])
+ first_slot class_time_slots @relation("calendar_first_slot",fields:[first_slot_id],references:[id])
+ last_slot class_time_slots @relation("calendar_last_slot",fields:[last_slot_id],references:[id])
+ exceptions schedule_exceptions[]
+ @@unique([course_id,active_position])
+}
+model schedule_exceptions {
+ id String @id @db.VarChar(36)
+ schedule_id String @db.VarChar(36)
+ occurrence_key String @db.VarChar(100)
+ kind String @db.VarChar(16)
+ original_day DateTime? @db.Date
+ starts_at DateTime? @db.DateTime(3)
+ ends_at DateTime? @db.DateTime(3)
+ location String? @db.VarChar(128)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ schedule course_schedules @relation(fields:[schedule_id],references:[id])
+ @@unique([schedule_id,occurrence_key])
+}
+model personal_events {
+ activity user_activities?
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ title String @db.VarChar(150)
+ starts_at DateTime @db.DateTime(3)
+ ends_at DateTime @db.DateTime(3)
+ timezone String @db.VarChar(64)
+ recurrence Json?
+ reminder_min Int?
+ mute_care Boolean
+ location String? @db.VarChar(128)
+ version Int @default(1)
+ reminder_generation Int @default(1)
+ active_from DateTime? @db.Date
+ active_until DateTime? @db.Date
+ parent_event_id String? @db.VarChar(36)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ exceptions personal_event_exceptions[]
+ @@index([user_id,starts_at])
+}
+model personal_event_exceptions {
+ id String @id @db.VarChar(36)
+ event_id String @db.VarChar(36)
+ occurrence_date DateTime @db.Date
+ kind String @db.VarChar(16)
+ overrides Json?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ event personal_events @relation(fields:[event_id],references:[id])
+ @@unique([event_id,occurrence_date])
+}
+model timetable_import_tasks {
+ id String @id @db.VarChar(36)
+ semester_id String @db.VarChar(36)
+ base_version Int
+ requested_auth_version Int
+ requested_session_id String @db.VarChar(36)
+ status String @default("queued") @db.VarChar(24)
+ attempts Int @default(0)
+ error_code Int?
+ snapshot Json?
+ draft Json?
+ issues Json?
+ diff Json?
+ mode String? @db.VarChar(16)
+ expires_at DateTime @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ semester semesters @relation(fields:[semester_id],references:[id])
+ files timetable_import_files[]
+ @@index([semester_id,status])
+ @@index([status,expires_at])
+}
+model timetable_import_files {
+ task_id String @db.VarChar(36)
+ file_id String @db.VarChar(36)
+ task timetable_import_tasks @relation(fields:[task_id],references:[id])
+ file files @relation(fields:[file_id],references:[id])
+ @@id([task_id,file_id])
+ @@index([file_id])
+}
+model schedule_change_logs {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ resource_kind String @db.VarChar(24)
+ resource_id String @db.VarChar(36)
+ action String @db.VarChar(32)
+ version_before Int?
+ version_after Int
+ snapshot_before Json?
+ snapshot_after Json?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ @@index([user_id,created_at,id])
+}
+
+model conversations {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ kind String @db.VarChar(16)
+ main_owner_id String? @unique @db.VarChar(36)
+ title String? @db.VarChar(128)
+ version Int @default(1)
+ content_epoch Int @default(1)
+ next_seq Int @default(1)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation("conversation_owner",fields:[user_id],references:[id])
+ main_owner users? @relation("main_owner",fields:[main_owner_id],references:[id])
+ messages messages[]
+ tasks ai_generation_tasks[]
+ summaries conversation_summaries[]
+ @@index([user_id,updated_at,id])
+}
+model messages {
+ notifications notifications[]
+ read_at DateTime? @db.DateTime(3)
+ feedback_followups feedback_analysis[]
+ activity_recommendations activity_recommendations[]
+ memory_candidates memory_candidates[]
+ id String @id @db.VarChar(36)
+ conversation_id String @db.VarChar(36)
+ seq Int
+ sender String @db.VarChar(16)
+ kind String @default("text") @db.VarChar(32)
+ body String? @db.MediumText
+ status String @db.VarChar(16)
+ request_key String @db.VarChar(64)
+ parent_message_id String? @db.VarChar(36)
+ version_no Int?
+ is_selected Boolean @default(false)
+ selected_parent_id String? @unique @db.VarChar(36)
+ generation_task_id String? @unique @db.VarChar(36)
+ blocks Json?
+ version Int @default(1)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ conversation conversations @relation(fields:[conversation_id],references:[id])
+ parent messages? @relation("answer_parent",fields:[parent_message_id],references:[id],onDelete:NoAction,onUpdate:NoAction)
+ answers messages[] @relation("answer_parent")
+ generation ai_generation_tasks? @relation("answer_generation",fields:[generation_task_id],references:[id],onDelete:NoAction,onUpdate:NoAction)
+ input_tasks ai_generation_tasks[] @relation("input_generation")
+ attachments message_attachments[]
+ actions message_actions[]
+ @@unique([conversation_id,seq])
+ @@unique([conversation_id,request_key])
+ @@unique([parent_message_id,version_no])
+}
+model message_attachments {
+ message_id String @db.VarChar(36)
+ file_id String @db.VarChar(36)
+ position Int
+ message messages @relation(fields:[message_id],references:[id])
+ file files @relation(fields:[file_id],references:[id])
+ @@id([message_id,file_id])
+ @@unique([message_id,position])
+ @@index([file_id])
+}
+model message_actions {
+ id String @id @db.VarChar(36)
+ message_id String @db.VarChar(36)
+ kind String @db.VarChar(32)
+ payload Json
+ status String @default("pending") @db.VarChar(16)
+ expires_at DateTime? @db.DateTime(3)
+ executed_at DateTime? @db.DateTime(3)
+ action_key String @unique @db.VarChar(64)
+ version Int @default(1)
+ preview_id String? @db.VarChar(64)
+ message messages @relation(fields:[message_id],references:[id])
+ @@index([message_id,status])
+}
+model conversation_summaries {
+ id String @id @db.VarChar(36)
+ conversation_id String @db.VarChar(36)
+ from_seq Int
+ to_seq Int
+ summary String @db.Text
+ conversation conversations @relation(fields:[conversation_id],references:[id])
+ @@unique([conversation_id,from_seq,to_seq])
+}
+model ai_generation_tasks {
+ care_refs Json?
+ id String @id @db.VarChar(36)
+ conversation_id String @db.VarChar(36)
+ input_message_id String @db.VarChar(36)
+ input_version Int
+ conversation_epoch Int
+ requested_session_id String @db.VarChar(36)
+ feedback_version Int?
+ feedback_enabled Boolean?
+ memory_version Int?
+ memory_valid_until DateTime? @db.DateTime(3)
+ requested_auth_version Int
+ state String @default("queued") @db.VarChar(20)
+ attempt Int @default(0)
+ last_event_id Int @default(0)
+ lease_until DateTime? @db.DateTime(3)
+ finished_at DateTime? @db.DateTime(3)
+ error_code Int?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ conversation conversations @relation(fields:[conversation_id],references:[id])
+ input messages @relation("input_generation",fields:[input_message_id],references:[id],onDelete:NoAction,onUpdate:NoAction)
+ result messages? @relation("answer_generation")
+ events generation_events[]
+ @@index([conversation_id,state,created_at,id])
+}
+model generation_events {
+ task_id String @db.VarChar(36)
+ seq Int
+ kind String @db.VarChar(20)
+ payload Json
+ expires_at DateTime @db.DateTime(3)
+ task ai_generation_tasks @relation(fields:[task_id],references:[id])
+ @@id([task_id,seq])
+ @@index([expires_at])
+}
+model file_references {
+ id String @id @db.VarChar(36)
+ file_id String @db.VarChar(36)
+ owner_type String @db.VarChar(32)
+ owner_id String @db.VarChar(36)
+ purpose String @db.VarChar(32)
+ file files @relation(fields:[file_id],references:[id])
+ @@unique([file_id,owner_type,owner_id,purpose])
+ @@index([owner_type,owner_id])
+}
+
+model user_memories {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ category String @db.VarChar(40)
+ content String? @db.Text
+ source String @db.VarChar(16)
+ confirmed_at DateTime @db.DateTime(3)
+ valid_until DateTime? @db.DateTime(3)
+ status String @default("active") @db.VarChar(20)
+ version Int @default(1)
+ deleted_at DateTime? @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ targets memory_candidates[] @relation("memory_target")
+ confirmations memory_candidates[] @relation("memory_confirmed")
+ logs memory_change_logs[]
+ @@index([user_id,status,valid_until])
+}
+model memory_candidates {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ source_message_id String? @db.VarChar(36)
+ feedback_id String? @db.VarChar(36)
+ source_version Int
+ requested_session_id String @db.VarChar(36)
+ requested_auth_version Int
+ proposal_key String @db.VarChar(36)
+ request_digest String @db.Char(64)
+ proposed_category String? @db.VarChar(40)
+ proposed_text String? @db.Text
+ proposed_until DateTime? @db.DateTime(3)
+ expires_at DateTime @db.DateTime(3)
+ target_id String? @db.VarChar(36)
+ target_version Int?
+ confirmed_memory_id String? @db.VarChar(36)
+ status String @default("pending") @db.VarChar(20)
+ conflict_status String? @db.VarChar(24)
+ decided_at DateTime? @db.DateTime(3)
+ version Int @default(1)
+ user users @relation(fields:[user_id],references:[id])
+ feedback user_feedback? @relation(fields:[feedback_id],references:[id])
+ message messages? @relation(fields:[source_message_id],references:[id])
+ target user_memories? @relation("memory_target",fields:[target_id],references:[id])
+ confirmed user_memories? @relation("memory_confirmed",fields:[confirmed_memory_id],references:[id])
+ logs memory_change_logs[]
+ @@unique([user_id,proposal_key])
+ @@index([user_id,status])
+}
+model memory_change_logs {
+ id String @id @db.VarChar(36)
+ memory_id String @db.VarChar(36)
+ candidate_id String? @db.VarChar(36)
+ version Int
+ operation String @db.VarChar(24)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ memory user_memories @relation(fields:[memory_id],references:[id])
+ candidate memory_candidates? @relation(fields:[candidate_id],references:[id])
+ @@unique([memory_id,version])
+}
+
+model activity_categories {
+ id String @id @db.VarChar(64)
+ code String @unique @db.VarChar(40)
+ name String @db.VarChar(80)
+ templates activity_templates[]
+ recommendations activity_recommendations[]
+}
+model activity_templates {
+ id String @id @db.VarChar(64)
+ category_id String @db.VarChar(64)
+ title String @db.VarChar(128)
+ instructions String @db.Text
+ duration_min Int
+ constraints Json
+ enabled Boolean @default(true)
+ catalog_version Int @default(1)
+ category activity_categories @relation(fields:[category_id],references:[id])
+ recommendations activity_recommendations[]
+ @@index([category_id,enabled])
+}
+model activity_recommendations {
+ feedback user_feedback?
+ feedback_version Int?
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ template_id String? @db.VarChar(64)
+ message_id String? @db.VarChar(36)
+ category_id String @db.VarChar(64)
+ title String @db.VarChar(128)
+ instructions String @db.Text
+ rationale String @db.Text
+ duration_min Int
+ status String @default("recommended") @db.VarChar(20)
+ expires_at DateTime @db.DateTime(3)
+ direction String @db.VarChar(24)
+ snapshot Json
+ catalog_version Int @default(1)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ template activity_templates? @relation(fields:[template_id],references:[id])
+ message messages? @relation(fields:[message_id],references:[id])
+ category activity_categories @relation(fields:[category_id],references:[id])
+ action user_activities?
+ favorites activity_favorites[]
+ @@index([user_id,status,created_at])
+}
+model user_activities {
+ feedback user_feedback[]
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ recommendation_id String @unique @db.VarChar(36)
+ planned_min Int
+ status String @default("accepted") @db.VarChar(20)
+ started_at DateTime? @db.DateTime(3)
+ ended_at DateTime? @db.DateTime(3)
+ elapsed_sec Int @default(0)
+ elapsed_ms BigInt @default(0)
+ segment_started_at DateTime? @db.DateTime(3)
+ paused_at DateTime? @db.DateTime(3)
+ total_paused_seconds Int @default(0)
+ version Int @default(1)
+ planned_event_id String? @unique @db.VarChar(36)
+ running_owner_id String? @unique @db.VarChar(36)
+ snapshot Json
+ catalog_version Int @default(1)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation("action_owner",fields:[user_id],references:[id])
+ running_owner users? @relation("running_owner",fields:[running_owner_id],references:[id])
+ recommendation activity_recommendations @relation(fields:[recommendation_id],references:[id])
+ event personal_events? @relation(fields:[planned_event_id],references:[id])
+ logs activity_status_logs[]
+ checkin activity_checkins?
+ health_links activity_health_links[]
+ @@index([user_id,status,created_at])
+}
+model activity_status_logs {
+ id String @id @db.VarChar(36)
+ activity_id String @db.VarChar(36)
+ seq Int
+ from_status String? @db.VarChar(20)
+ to_status String @db.VarChar(20)
+ created_at DateTime @db.DateTime(3)
+ activity user_activities @relation(fields:[activity_id],references:[id])
+ @@unique([activity_id,seq])
+}
+model activity_checkins {
+ id String @id @db.VarChar(36)
+ activity_id String @unique @db.VarChar(36)
+ confirmed_at DateTime @db.DateTime(3)
+ note String? @db.Text
+ activity user_activities @relation(fields:[activity_id],references:[id])
+}
+model activity_health_links {
+ id String @id @db.VarChar(36)
+ activity_id String @db.VarChar(36)
+ source_id String @db.VarChar(36)
+ metric String @db.VarChar(24)
+ range_start DateTime @db.DateTime(3)
+ range_end DateTime @db.DateTime(3)
+ activity user_activities @relation(fields:[activity_id],references:[id])
+ source health_data_sources @relation(fields:[source_id],references:[id])
+ @@unique([activity_id,source_id,metric,range_start])
+}
+model achievements {
+ id String @id @db.VarChar(64)
+ code String @unique @db.VarChar(40)
+ name String @db.VarChar(80)
+ rule Json
+ users user_achievements[]
+}
+model user_achievements {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ achievement_id String @db.VarChar(64)
+ awarded_at DateTime @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ achievement achievements @relation(fields:[achievement_id],references:[id])
+ @@unique([user_id,achievement_id])
+}
+model activity_favorites {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ recommendation_id String @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ recommendation activity_recommendations @relation(fields:[recommendation_id],references:[id])
+ @@unique([user_id,recommendation_id])
+}
+
+model user_feedback {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ recommendation_id String @unique @db.VarChar(36)
+ activity_id String? @db.VarChar(36)
+ outcome String @db.VarChar(16)
+ rating Int?
+ text String? @db.Text
+ allow_personalization Boolean
+ version Int @default(1)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ updated_at DateTime @updatedAt @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ recommendation activity_recommendations @relation(fields:[recommendation_id],references:[id])
+ activity user_activities? @relation(fields:[activity_id],references:[id])
+ tags feedback_tag_relations[]
+ analysis feedback_analysis?
+ candidates memory_candidates[]
+ @@index([user_id,deleted_at,created_at,id])
+}
+model feedback_tags {
+ id String @id @db.VarChar(64)
+ code String @unique @db.VarChar(40)
+ name String @db.VarChar(80)
+ relations feedback_tag_relations[]
+}
+model feedback_tag_relations {
+ feedback_id String @db.VarChar(36)
+ tag_id String @db.VarChar(64)
+ feedback user_feedback @relation(fields:[feedback_id],references:[id])
+ tag feedback_tags @relation(fields:[tag_id],references:[id])
+ @@id([feedback_id,tag_id])
+}
+model feedback_analysis {
+ id String @id @db.VarChar(36)
+ feedback_id String @unique @db.VarChar(36)
+ source_version Int
+ classification String @db.VarChar(24)
+ followup String? @db.Text
+ followup_message_id String? @db.VarChar(36)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ feedback user_feedback @relation(fields:[feedback_id],references:[id])
+ message messages? @relation(fields:[followup_message_id],references:[id])
+}
+
+model care_rules {
+ id String @id @db.VarChar(36)
+ code String @unique @db.VarChar(48)
+ trigger_kind String @db.VarChar(32)
+ enabled Boolean @default(true)
+ conditions Json
+ tasks care_tasks[]
+}
+model care_tasks {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ rule_id String @db.VarChar(36)
+ event_key String @db.VarChar(64)
+ due_at DateTime @db.DateTime(3)
+ expires_at DateTime @db.DateTime(3)
+ status String @default("queued") @db.VarChar(20)
+ actor Json
+ proof Json?
+ source Json
+ care_version Int
+ lease_until DateTime? @db.DateTime(3)
+ lease_key String? @db.VarChar(36)
+ delivered_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ rule care_rules @relation(fields:[rule_id],references:[id])
+ logs care_decision_logs[]
+ notification notifications?
+ @@unique([user_id,rule_id,event_key])
+ @@index([status,due_at])
+}
+model care_decision_logs {
+ id String @id @db.VarChar(36)
+ task_id String @db.VarChar(36)
+ seq Int
+ stage String @db.VarChar(24)
+ decision String @db.VarChar(16)
+ reason_code String @db.VarChar(48)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ task care_tasks @relation(fields:[task_id],references:[id])
+ @@unique([task_id,seq])
+}
+model notifications {
+ id String @id @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ care_task_id String? @unique @db.VarChar(36)
+ message_id String? @db.VarChar(36)
+ event_key String @db.VarChar(64)
+ kind String @db.VarChar(32)
+ title String @db.VarChar(128)
+ body String @db.Text
+ source Json?
+ read_at DateTime? @db.DateTime(3)
+ deleted_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ user users @relation(fields:[user_id],references:[id])
+ care_task care_tasks? @relation(fields:[care_task_id],references:[id])
+ message messages? @relation(fields:[message_id],references:[id])
+ deliveries notification_deliveries[]
+ @@unique([user_id,event_key])
+ @@index([user_id,read_at,created_at])
+ @@index([message_id])
+}
+model push_devices {
+ id String @id @db.VarChar(36)
+ device_id String @db.VarChar(36)
+ session_id String @db.VarChar(36)
+ channel String @db.VarChar(32)
+ token_cipher Bytes @db.Blob
+ generation Int @default(1)
+ revoked_at DateTime? @db.DateTime(3)
+ device user_devices @relation(fields:[device_id],references:[id])
+ session user_sessions @relation(fields:[session_id],references:[id])
+ deliveries notification_deliveries[]
+ @@unique([session_id,channel])
+ @@index([device_id,revoked_at])
+}
+model notification_deliveries {
+ lease_until DateTime? @db.DateTime(3)
+ id String @id @db.VarChar(36)
+ notification_id String @db.VarChar(36)
+ push_device_id String @db.VarChar(36)
+ generation Int
+ attempt Int
+ status String @db.VarChar(20)
+ error_code String? @db.VarChar(48)
+ sent_at DateTime? @db.DateTime(3)
+ notification notifications @relation(fields:[notification_id],references:[id])
+ push_device push_devices @relation(fields:[push_device_id],references:[id])
+ @@unique([notification_id,push_device_id,attempt])
+ @@index([push_device_id])
+}

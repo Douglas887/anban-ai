@@ -1,6 +1,83 @@
 # MySQL 数据字典 · 设计稿
 
-按 D01–D10 列出 66 张候选表。与[总体设计](database-design.md)及[关系图](database-er.md)配套阅读。列名、类型、索引和限制均为工程建议，尚无迁移。D04 为应用侧候选字段，不代表华为已开放对应数据。
+按 D01–D10 列出 66 张候选表。与[总体设计](database-design.md)及[关系图](database-er.md)配套阅读。以下保留业务建模建议，已实施部分的精确物理结构以[Prisma模型](../backend/prisma/schema.prisma)及增量迁移为准。D04 为应用侧候选字段，不代表华为已开放对应数据。
+
+## 当前实施映射
+
+API01–10基础共71张物理表。API03两张任务支撑表、API05两张引用/历史表、API06生成流事件，共五张支撑表不计入原66张业务候选。第十迁移补D10六表及来源/版本/租约字段，前九迁移不改；物理建表不表示所有候选字段与生产源已接通。生产关怀触发、推送渠道、真实华为、截图识别和生产模型尚未安装。实体沿用UUID，目录可用稳定字符串，roles整数，资料/设置以user_id为主键。
+
+| 候选字段或约束 | 当前实施 |
+| --- | --- |
+| user_profiles.avatar_id | avatar_file_id，引用共享files元数据，核对本人及ready/有效期/用途 |
+| 作息TIME字段 | 使用VARCHAR(5)保存HH:mm并在接口校验 |
+| user_settings配置 | 增加care_configured区分默认值与主动设置，未配置不计完整度 |
+| 幂等status/result_ref | 当前短事务结束后才有可见记录，result JSON保存API02及API03写入结果，键按用户、操作和UUID唯一 |
+| 来源和ID类型 | 本人关联使用VARCHAR(36)，预设兴趣目标使用VARCHAR(64) |
+| 私人兴趣和目标 | normalized_name采用二进制排序规则，与服务端NFKC归一后去重一致 |
+| 预设引用与自定义二选一 | CHECK约束，预设ID外键禁止级联更新以兼容MySQL限制 |
+
+候选ER图仍表达业务域关系。API02实现不增加模型调用、上传入口或通知发送。幂等结果24小时后不可重放，过期记录的自动清理尚待任务模块接入。
+
+API03第三个增量迁移的物理映射如下。授权状态仅表示应用OAuth，不承诺数据已开放；没有健康读写适配时不创建真实明细或填充零值。
+
+| 实施表 | 当前结构与约束 |
+| --- | --- |
+| external_authorizations | UUID，user_id/provider唯一，实际scopes JSON，generation隔离撤权，flow_version隔离旧回调；保存最近同步和最新清理单状态 |
+| authorization_credentials | authorization_id主键及外键，AES-GCM密文、key_ref和有效期，不存明文访问/刷新凭证 |
+| authorization_cleanup_tasks | UUID，授权外键、目标代次、keep/delete、状态和脱敏错误码；保存每次清理查询结果，不被后一次覆盖 |
+| health_sync_batches | UUID，授权外键、代次、触发方式、阶段和聚合状态；持久承载App任务ID |
+| health_sync_tasks | UUID，batch_id/metric/phase唯一，窗口、游标、尝试数、分指标覆盖及错误；按queued状态恢复入队 |
+| health_sync_logs | UUID，task_id/attempt唯一，尝试状态、接收/应用计数、时间和脱敏错误码；不存上游原始响应或令牌 |
+
+授权变更、清理及每页提交复用本人users行锁。代次核验后才提交数据适配事务。数据库/Redis跨系统写入中断靠queued记录恢复扫描弥补；新周期任务、Redis全量丢失的running重建及实际健康明细去重仍待后续验证。健康同步与清理各自使用独立队列，消息仅含任务ID。
+
+API04第四迁移增加以下九张物理表；内部主键/外键统一复用VARCHAR(36) UUID。原候选表中的BIGINT及默认共有字段不覆盖已实施模型。
+
+| 表或字段 | 当前实施与一致性 |
+| --- | --- |
+| health_data_sources | 授权外键，authorization_id/source_key唯一，保留可空device_label；没有公开来源创建/数据导入接口 |
+| sleep_records / heart_rate_records / step_records / activity_records | 来源外键、source_id/record_key唯一；generation保存记录代次，version初始1；current_correction_id为受控引用，服务层核验本人来源/指标/代次/版本，非多态数据库外键；时刻UTC DATETIME(3) |
+| 时长与数值 | 原始睡眠duration_sec非空INT，活动duration_sec可空INT；steps、bpm为INT，distance_m为DECIMAL(16,4)，阶段JSON可空；对外时长换算min，实际字段映射与去重写入器未接入 |
+| health_daily_summaries / health_baselines | 用户外键，数值DECIMAL(16,4)可空；原候选唯一键保留，baseline cutoff_min默认1440；当前查询从规范化原始记录即时计算，不读取可能过期缓存，不自动执行归档或补填 |
+| health_record_corrections | 用户及来源外键，record_id/metric受控多态；增加generation、record_version、is_current，generation按原始记录保存并建立来源/代次索引；原始明细归档后仍可按来源和代次清理正文 |
+| 订正状态 | 用户锁串行比较记录version，新订正追加，旧订正is_current=false且提升其version；撤销当前订正恢复原值，不恢复更旧订正；记录与订正均提升相应版本，缓存失效同事务 |
+| manual_health_records | 用户外键，按user_id/at/id索引；kind五种自述类型，正文及duration可空；独立于穿戴统计，删除时物理清除正文 |
+| idempotency_records资源信息 | 增可空resource_kind/resource_id及用户/资源索引，原模块继续可空。手动删除及穿戴订正清理将相关result设为tombstone，保留请求摘要防止旧键复活数据；重放返回409 |
+
+未知结束时间记录不能被完整统计静默忽略，区间冲突或无法可靠拆分时返回不可比且无推断数值。实际0值保留，缺失不填0。全部测试夹具仅写随机临时库，不表示已有真实穿戴数据。
+
+API05第五迁移增加十表；精确类型、可空性及索引见[Prisma模型](../backend/prisma/schema.prisma)，下表是对候选D05的实施映射，不新增另一套业务定义。
+
+| 实施表 | 当前结构与约束 |
+| --- | --- |
+| semesters | UUID，user_id外键，user_id/starts_on唯一；DATE起点、weeks、timezone、聚合version；最多100学期 |
+| class_time_slots | UUID，semester_id外键，semester_id/slot_no唯一；CHAR(5) HH:mm，服务端校验顺序与不重叠 |
+| courses | UUID，semester_id外键，名称/教师；deleted_at软删除，最多300未删除课程/学期 |
+| course_schedules | UUID，course_id与首末节次外键；position为对外索引，active_position可空；course_id/active_position唯一，归档后置NULL保留原例外，weeks JSON及可空location |
+| schedule_exceptions | UUID，schedule_id外键；schedule_id/occurrence_key唯一，base:原日期或add:新增起点；cancel/move/add、原DATE、UTC起止及位置 |
+| personal_events | UUID，user_id外键；UTC起止、timezone、recurrence JSON、提醒与免打扰、version/reminder_generation；active_from/active_until截断规则、parent_event_id受控同用户历史引用、deleted_at软删除 |
+| personal_event_exceptions | UUID，event_id外键，event_id/occurrence_date唯一；原实例DATE，cancel/modify及校验后的overrides JSON |
+| timetable_import_tasks | UUID，semester_id外键；base_version、requested_auth_version及requested_session_id绑定发起会话；状态/尝试/错误码、snapshot/draft/issues/diff JSON、24小时expires_at；状态及过期索引 |
+| timetable_import_files | task_id/file_id联合主键及真实外键，阻止在途任务图片引用失联；成功后释放keep_original=false的引用，过期全部释放；实际对象清理待文件服务 |
+| schedule_change_logs | UUID，user_id外键；资源、动作、前后版本及必要快照，与变更同事务；按user_id/created_at/id索引，仅内部历史，不提供跨用户读取 |
+
+同一用户users行锁覆盖课表与日程写入，权限校验先于幂等重放。未来日程拆分仅迁移可承载例外，重复删除不重复创建历史。导入草稿无写课程权限，确认时重验会话、文件及版本；替换只删除显式remove_ids且属于预览absent的课程。过期扫描只清任务副本和文件引用，不删除已确认课程或个人日程。
+
+API06第六迁移增加八表并扩展files。候选D06的BIGINT及通用字段不替代当前精确模型。
+
+| 实施表/字段 | 当前结构与一致性 |
+| --- | --- |
+| conversations | UUID；user_id及可空唯一main_owner_id外键；main占位=本人，topic为空；version、content_epoch、next_seq与软删除 |
+| messages | UUID、会话/父消息/任务外键；conversation_id/seq、request_key、parent_message_id/version_no、generation_task_id唯一；selected_parent_id可空唯一，同事务先解除旧选择；body为MEDIUMTEXT，blocks JSON，可清除正文并软删除 |
+| message_attachments | message_id/file_id联合主键，message_id/position唯一，两端真实外键；展示和生成均按position排序 |
+| message_actions | UUID，message_id外键，action_key唯一；payload/status/version/preview_id/有效期；本轮无生产预览执行器，确认503，拒绝清payload |
+| conversation_summaries | UUID，会话外键及会话/seq窗口唯一；表已建，自动摘要尚未接模型；源编辑/删除、选择变化时清失效摘要 |
+| ai_generation_tasks | UUID，会话及输入消息外键；输入version、content_epoch、发起session/auth_version、state、attempt、lease_until、finished_at/error_code、last_event_id；助手消息反向唯一关联 |
+| generation_events | task_id/seq联合主键及任务外键；kind/payload/expires_at，任务内递增且与消息/终态同事务，24小时后清；上游2000事件、载荷1MiB，SSE按序恢复 |
+| file_references | UUID、file_id外键；file_id/owner_type/owner_id/purpose唯一；多态owner由业务层核验，不作为任意资源访问权限 |
+| files.sha256 | 可空CHAR(64)，complete真实解码成功才保存；临时24小时，ready默认expires_at=NULL；私有本体不存数据库、不进Git，删除引用保护与pending_delete恢复 |
+
+生成租期超时不自动重放上游；SQL仍queued的失败投递才可补队。删除消息同时清正文、附件、摘要、事件和相关幂等快照，并取消同会话在途任务、提高代次。独立已确认业务保持。临时图片本体及任务夹具均在隔离环境验证。
 
 ## 每表共有字段
 
@@ -607,6 +684,18 @@
 
 ## D07 候选记忆与长期记忆
 
+本轮实施映射使用UUID，与既有users/messages保持同一主外键类型；候选表中的BIGINT仅是早期建模建议。精确结构以[Prisma模型](../backend/prisma/schema.prisma)和第七迁移为准。
+
+| 实施记录 | 一致性与隐私边界 |
+| --- | --- |
+| user_memories | 只保存本人主动录入或逐条确认的记忆；来源manual/chat/feedback/edit，版本、确认时刻及可空有效期；删除清正文，过期停止使用但本人仍可查看 |
+| memory_candidates | 用户/来源消息/目标/确认记忆的受控关联，提议类别与正文、源及目标版本、任务会话证明、稳定提议键与摘要、决定状态及到期；终止后清候选正文 |
+| memory_change_logs | 记忆/版本唯一，记录操作及可空候选关联；不保存旧正文，不用于重建已删除偏好 |
+| users记忆守卫 | memory_version使旧生成快照失效；memory_forget_before阻止旧问题或其后来重生成回答再次自动提议被遗忘内容 |
+| ai_generation_tasks记忆守卫 | 保存读取时记忆版本及最近有效期，片段提交前复核；不把候选或已到期记忆传给模型 |
+
+本人行锁串行修改、候选决定、目标版本变化和幂等结果。删除/到期同时使相关候选、摘要及幂等正文副本失效；确认记忆与原聊天独立，删除原会话只使未确认来源失效，不撤回本人独立保存的记忆。API09追加反馈来源守卫；真实AI提取、API12预览与外部索引仍未接入。
+
 ### memory_candidates · 记忆提案
 
 | 字段 | MySQL 类型 | 可空 | 用途或外键 |
@@ -652,6 +741,21 @@
 唯一`(memory_id,version)`。不复制记忆正文。
 
 ## D08 兴趣探索与行动
+
+本轮实施映射复用既有UUID及文件引用方式，不改前七迁移。参考目录与用户业务记录分别保存，固定模板不代表已生成真实用户推荐。
+
+| 实施表 | 一致性与边界 |
+| --- | --- |
+| activity_categories / activity_templates | 稳定参考类别与启用模板，保存真实说明、时长及结构化限制，不填写虚构用户记录 |
+| activity_recommendations | 本人候选、内容/理由/方向和catalog_version快照、状态及有效期；未接受到期不等于跳过，接受实例独立于原TTL |
+| user_activities | 每推荐最多一行，复制推荐快照及目录版本，日程关联唯一，版本化状态与有效计时片段；可空唯一运行占位保证同用户最多一个running |
+| activity_status_logs | 行动内顺序唯一，仅记录状态变化，不复制完成说明 |
+| activity_checkins | 每行动唯一，本人确认时刻及可空说明；图片通过file_references归属校验，不绕过文件删除保护 |
+| activity_health_links | 来源与行动关联表保留，真实穿戴数据辅助尚未启用，不自动据此判定完成 |
+| achievements / user_achievements | 参考成就与本人获奖记录，按用户/成就去重；当前首次本人确认完成，不推断健康改善 |
+| activity_favorites | 本人/推荐唯一，收藏不开始或完成行动，取消收藏不修改已安排日程 |
+
+行动版本、状态日志、唯一计时占位、完成记录、图片引用、徽章及幂等在同一本人事务；日程安排复用API05事务内能力，不嵌套开启另一笔写事务。成长只使用真实completed与有效累计时长。API09接入反馈存储及授权快照；生产AI推荐、健康辅助及通知仍未接通。
 
 ### activity_categories · 活动类型
 
@@ -774,6 +878,18 @@
 
 ## D09 行动反馈
 
+本轮使用UUID与既有推荐、行动、记忆关联，新增四张D09表；参考原因标签不创建用户反馈。
+
+| 实施记录 | 一致性与来源边界 |
+| --- | --- |
+| user_feedback | 本人推荐唯一，关联可空行动，服务端outcome，版本化评分/文字/授权及删除状态；删除去正文，明确重建须新key和新版本 |
+| feedback_tags / feedback_tag_relations | 固定原因目录与真实外键关联，整体校验未知/重复标签；修改按完整entry替换，删除移除关联 |
+| feedback_analysis | 每反馈唯一，保存源版本和校验后的分类/可选追问；旧版本、撤回授权及删除清理，不把临时状态写成长记忆 |
+| memory_candidates反馈来源 | 聊天或反馈二选一，不伪造聊天消息；只对当前有效授权的preference分析提出候选，候选终止清正文，确认后才成为独立记忆 |
+| 用户/任务反馈守卫 | 反馈版本与授权快照、遗忘历史截止阻止旧生成结果恢复；只提供近期有效授权反馈，原UI聊天历史独立保存 |
+
+反馈正文、标签、分析、候选失效和幂等结果同本人事务；模型调用在事务外，提交前再次验证会话/双重授权/版本。确定性模板筛选不猜测反馈语义。反馈变更使尚未接受的派生推荐失效，不回退已接受行动或本人独立确认记忆。真实分析器、追问投递和API12工具仍未接入。
+
 ### user_feedback · 行动评价
 
 | 字段 | MySQL 类型 | 可空 | 用途或外键 |
@@ -816,6 +932,20 @@
 唯一`(feedback_id)`。长期偏好转候选，不直接生效。
 
 ## D10 主动关怀与通知
+
+第十迁移复用已有UUID和user_settings，增加六张D10表。候选字段中的BIGINT不覆盖已实施类型，精确结构见Prisma模型与增量迁移。
+
+| 实施表/字段 | 一致性与来源边界 |
+| --- | --- |
+| care_rules | 版本化参考触发规则，按code唯一；不包含诊断阈值，不创建用户任务 |
+| care_tasks | 本人/规则/事件唯一，保存当前来源、关怀版本、状态、有效期和租约；队列可由SQL任务恢复 |
+| care_decision_logs | 按任务/序号唯一，只存阶段、决定和原因码，不存模型上下文或正文 |
+| notifications | 本人/事件唯一、care_task_id唯一；kind映射API category，支持软删除，关怀正文由有效关联消息读取 |
+| push_devices | 真实设备/会话外键、同会话/通道唯一，令牌独立加密，重绑/解绑提升代次 |
+| notification_deliveries | 关联通知及绑定，记录代次、尝试状态和错误码；不复制令牌或通知正文 |
+| user_settings/messages/ai_generation_tasks | 关怀与API02共用配置，内部关怀版本用于旧任务失效；通知明确已读时同步messages.read_at，生成任务care_refs保存直接或继承使用的关怀引用供持续复核 |
+
+站内关怀的主对话消息、通知、任务状态及决策日志同本人事务落地；模型与外部推送在事务外执行，提交/重试前重新核验来源和当前授权。没有生产适配器时不会制造AI结果或投递成功。实际触发源及推送渠道的接通范围以运行说明为准，表结构不代表真实华为、模型或手机推送已接入。
 
 ### care_rules · 关怀规则
 

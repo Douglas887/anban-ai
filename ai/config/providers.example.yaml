@@ -1,0 +1,22 @@
+providers:
+  openai:
+    base_url: https://api.openai.com/v1
+    model: your-model-name
+    api_key_env: OPENAI_API_KEY
+    structured_mode: json_schema
+    token_parameter: max_completion_tokens
+    supports_temperature: false
+    stream_usage: true
+    timeout_seconds: 60
+    max_retries: 2
+
+  custom:
+    base_url: https://api.example.com/v1
+    model: your-model-name
+    api_key_env: CUSTOM_API_KEY
+    structured_mode: json_object
+    token_parameter: max_tokens
+    supports_temperature: true
+    stream_usage: false
+    timeout_seconds: 60
+    max_retries: 2

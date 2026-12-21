@@ -1,10 +1,142 @@
 # 数据库实体关系图 · 设计稿
 
-[数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。所有图均表示拟议关系。
+[数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。顶部分别标明当前物理关系，后续分域图保留原候选设计。
+
+API01–10基础已建71张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用、日程变更记录和生成流事件共五表用于恢复及一致性；生产关怀触发源、推送渠道、真实华为、识别器、生产AI与COS仍未接入。
+
+```mermaid
+erDiagram
+    users ||--o{ external_authorizations : user_id
+    external_authorizations ||--o| authorization_credentials : authorization_id
+    external_authorizations ||--o{ authorization_cleanup_tasks : authorization_id
+    external_authorizations ||--o{ health_sync_batches : authorization_id
+    health_sync_batches ||--o{ health_sync_tasks : batch_id
+    health_sync_tasks ||--o{ health_sync_logs : task_id
+```
+
+当前D04物理关系如下。current_correction_id与record_id是按指标白名单、本人来源、授权代次及版本复核的受控引用，不冒充跨表数据库外键；订正保留独立代次，原明细归档后仍能清理。
+
+```mermaid
+erDiagram
+    external_authorizations ||--o{ health_data_sources : authorization_id
+    health_data_sources ||--o{ sleep_records : source_id
+    health_data_sources ||--o{ heart_rate_records : source_id
+    health_data_sources ||--o{ step_records : source_id
+    health_data_sources ||--o{ activity_records : source_id
+    health_data_sources ||--o{ health_record_corrections : source_id
+    users ||--o{ health_record_corrections : user_id
+    users ||--o{ health_daily_summaries : user_id
+    users ||--o{ health_baselines : user_id
+    users ||--o{ manual_health_records : user_id
+```
+
+当前D05物理关系如下。课程软删除，原时段归档后保留例外；parent_event_id是服务端核验同用户的历史引用，未声明自引用外键。会话ID绑定由服务端重验，不复制令牌。
+
+```mermaid
+erDiagram
+    users ||--o{ semesters : user_id
+    semesters ||--o{ class_time_slots : semester_id
+    semesters ||--o{ courses : semester_id
+    courses ||--o{ course_schedules : course_id
+    class_time_slots ||--o{ course_schedules : first_slot_id
+    class_time_slots ||--o{ course_schedules : last_slot_id
+    course_schedules ||--o{ schedule_exceptions : schedule_id
+    users ||--o{ personal_events : user_id
+    personal_events ||--o{ personal_event_exceptions : event_id
+    semesters ||--o{ timetable_import_tasks : semester_id
+    timetable_import_tasks ||--o{ timetable_import_files : task_id
+    files ||--o{ timetable_import_files : file_id
+    users ||--o{ schedule_change_logs : user_id
+```
+
+当前D06物理关系如下。messages与任务的输入/回答循环外键在建表后追加；selected_parent_id是服务端核验同提问的唯一选择占位，不冒充另一个用户授权。
+
+```mermaid
+erDiagram
+    users ||--o{ conversations : user_id
+    users ||--o| conversations : main_owner_id
+    conversations ||--o{ messages : conversation_id
+    messages o|--o{ messages : parent_message_id
+    conversations ||--o{ ai_generation_tasks : conversation_id
+    messages ||--o{ ai_generation_tasks : input_message_id
+    ai_generation_tasks o|--o| messages : generation_task_id
+    ai_generation_tasks ||--o{ generation_events : task_id
+    messages ||--o{ message_attachments : message_id
+    files ||--o{ message_attachments : file_id
+    messages ||--o{ message_actions : message_id
+    conversations ||--o{ conversation_summaries : conversation_id
+    files ||--o{ file_references : file_id
+```
 
 ## 跨域总览
 
+API08的行动关系如下。running_owner_id为可空唯一运行占位，服务端同时核对其等于行动本人；完成图片通过通用引用关联，不把多态owner_id画成物理外键。健康辅助表保留，但当前不读取或自动写入真实穿戴关联。
+
+```mermaid
+erDiagram
+    activity_categories ||--o{ activity_templates : category_id
+    activity_categories ||--o{ activity_recommendations : category_id
+    activity_templates o|--o{ activity_recommendations : template_id
+    users ||--o{ activity_recommendations : user_id
+    messages o|--o{ activity_recommendations : message_id
+    activity_recommendations ||--o| user_activities : recommendation_id
+    users ||--o{ user_activities : user_id
+    users o|--o| user_activities : running_owner_id
+    personal_events o|--o| user_activities : planned_event_id
+    user_activities ||--o{ activity_status_logs : activity_id
+    user_activities ||--o| activity_checkins : activity_id
+    user_activities ||--o{ activity_health_links : activity_id
+    health_data_sources ||--o{ activity_health_links : source_id
+    users ||--o{ activity_favorites : user_id
+    activity_recommendations ||--o{ activity_favorites : recommendation_id
+    users ||--o{ user_achievements : user_id
+    achievements ||--o{ user_achievements : achievement_id
+```
+
+API07的记忆关联如下；生成快照通过用户记忆版本与有效期守卫，不依赖模型自行声明权限。候选提议与确认记忆分别保存，变更历史不复制正文。
+
+```mermaid
+erDiagram
+    users ||--o{ user_memories : user_id
+    users ||--o{ memory_candidates : user_id
+    messages o|--o{ memory_candidates : source_message_id
+    user_memories o|--o{ memory_candidates : target_id
+    user_memories o|--o{ memory_candidates : confirmed_memory_id
+    user_memories ||--o{ memory_change_logs : memory_id
+    memory_candidates o|--o{ memory_change_logs : candidate_id
+```
+
 箭头表示数据流或依赖。分域 ER 图只展开本域主键、外键和直接关联。连线标注子表字段，另一端的单线或分叉表示最多一行或多行，圆圈表示允许缺失。跨域表在所属章节展开。多态文件引用的业务目标由服务端校验，不绘制成物理外键。
+
+API09当前物理关系如下。反馈按推荐唯一，行动关联可空；候选来源为聊天或反馈二选一，由服务端核验归属、版本和双重授权。可空追问消息关联保留，但本轮不自动创建消息。
+
+```mermaid
+erDiagram
+    users ||--o{ user_feedback : user_id
+    activity_recommendations ||--o| user_feedback : recommendation_id
+    user_activities o|--o{ user_feedback : activity_id
+    user_feedback ||--o{ feedback_tag_relations : feedback_id
+    feedback_tags ||--o{ feedback_tag_relations : tag_id
+    user_feedback ||--o| feedback_analysis : feedback_id
+    messages o|--o{ feedback_analysis : followup_message_id
+    user_feedback o|--o{ memory_candidates : feedback_id
+```
+
+第十迁移的D10物理关系如下。通知按本人/事件唯一，关怀通知按任务唯一；推送绑定同时关联登录设备与会话，投递尝试记录绑定代次。任务的可信来源、生成任务care_refs是服务端复核的引用，不绘制成不存在的跨表外键。
+
+```mermaid
+erDiagram
+    users ||--o{ care_tasks : user_id
+    care_rules ||--o{ care_tasks : rule_id
+    care_tasks ||--o{ care_decision_logs : task_id
+    users ||--o{ notifications : user_id
+    care_tasks o|--o| notifications : care_task_id
+    messages o|--o{ notifications : message_id
+    user_devices ||--o{ push_devices : device_id
+    user_sessions ||--o{ push_devices : session_id
+    notifications ||--o{ notification_deliveries : notification_id
+    push_devices ||--o{ notification_deliveries : push_device_id
+```
 
 ```mermaid
 flowchart TD

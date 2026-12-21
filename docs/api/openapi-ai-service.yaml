@@ -1126,18 +1126,24 @@ components:
     Analysis:
       type: object
       additionalProperties: false
+      description: 只有preference允许建议待确认记忆。API09内部适配将class映射为数据库及App可选analysis.classification；追问不自动投递。
       properties:
         class: {type: string, enum: [temporary, preference, environment, time, quality]}
-        followup: {type: string}
+        followup: {type: string, minLength: 1, maxLength: 2000}
         suggestion: {$ref: '#/components/schemas/MemoryInput'}
       required:
         - class
+      allOf:
+        - if: {required: [suggestion]}
+          then:
+            properties:
+              class: {const: preference}
     CareDecision:
       type: object
       additionalProperties: false
       properties:
         send: {type: boolean}
-        reason_code: {type: string}
+        reason_code: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-zA-Z0-9_]{1,48}$', description: 简短原因码，不放用户正文或模型上下文}
       required:
         - send
         - reason_code
