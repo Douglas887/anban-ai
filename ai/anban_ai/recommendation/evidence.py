@@ -126,7 +126,12 @@ def interest_fact(topics: frozenset[str], prefs: Profile) -> Fact | None:
 
 
 def facts_for(
-    duration: int, f: Features, req: Requirements, prefs: Profile, positive: set[str]
+    duration: int,
+    f: Features,
+    req: Requirements,
+    prefs: Profile,
+    feedback: Fact | None,
+    extra: Fact | None = None,
 ) -> tuple[Fact, ...]:
     """Time and budget stay distinct. Only name attributes the template establishes."""
     facts = [Fact("template", f"预计用时{duration}分钟。")]
@@ -135,6 +140,10 @@ def facts_for(
     specific = []
     if req.step_goal and "walk" in f.topics:
         specific.append(Fact("health.steps", "步行能配合你本次的步数目标。"))
+    if req.sleep_gap and f.intensities == {"low"}:
+        specific.append(
+            Fact("health.sleep_duration", "睡眠时长比个人近期平均值短，优先提供低强度选项。")
+        )
     if req.required.places:
         place = next(PLACE[k] for k in PLACE if k in req.required.places)
         specific.append(Fact("request", f"可以在{place}完成。"))
@@ -147,13 +156,12 @@ def facts_for(
         specific.append(Fact("request", f"符合本次提到的{LABEL[requested[0]]}方向。"))
     elif interest:
         specific.append(interest)
-    elif req.explore:
+    elif req.explore and not extra:
         specific.append(Fact("request", "可以作为这次探索兴趣的一个选项。"))
-    if positive:
-        if "feedback" in positive:
-            specific.append(Fact("feedback", "这类活动在获准使用的反馈中有正面评价。"))
-        else:
-            specific.append(Fact("history", "你在这段对话中对这类活动有过正面评价。"))
+    if extra:
+        specific.insert(0, extra)
+    if feedback:
+        specific.insert(0, feedback)
     if req.required.social == {"solo"}:
         specific.append(Fact("request", "一个人就能完成。"))
     if (req.energy == "low" or req.required.intensities == {"low"}) and f.intensities == {"low"}:

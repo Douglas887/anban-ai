@@ -550,7 +550,10 @@ async def test_compare_with_authorized_baselines(routed, body):
     prompt = models[-1]["messages"][0]["content"]
     assert "437" in prompt and "-56" in prompt and "457" not in prompt
     assert "insufficient_data" in prompt and "decreased" not in prompt
-    assert "437" not in str(frames)
+    # The random tool call_id can contain "437" independently of the answer.
+    deltas = "".join(data["text"] for event, data in frames if event == "delta")
+    assert "437" not in deltas
+    assert "437" not in frames[-2][1]["data"]["text"]
 
 
 async def test_no_baseline_request_when_prior_days_outside_grant(routed, body):
@@ -695,3 +698,107 @@ async def test_chat_summary_does_not_promote_temporary_mode(chat, headers, body)
     result = await http.post(SUMMARY, json=payload, headers=headers(task={}))
     assert result.status_code == 200
     assert "陪伴方式" in str(calls) and "长期记忆" in str(calls)
+
+
+@pytest.mark.parametrize("status", ["available", "partial", "outdated"])
+async def test_calibration_protects_every_sleep_delta(chat, body, headers, status):
+    http, _, replies = chat
+    body["input"]["text"] = "我今天睡眠怎么样？我现在精神挺好"
+    body["context"].update(tools=[], health=sleep_record(status=status))
+    replies.append(
+        httpx.Response(
+            200,
+            text=fragment("你昨晚睡了八")
+            + fragment("小时，肯定很焦虑。")
+            + fragment("", "stop")
+            + "data: [DONE]\n\n",
+        )
+    )
+    frames = events(
+        await http.post(CHAT, json=body, headers=headers(task={"metrics": ["sleep_duration"]}))
+    )
+    assert frames[-1][0] == "done"
+    assert "八" not in str(frames) and "焦虑" not in str(frames)
+    text = "".join(d["text"] for k, d in frames if k == "delta")
+    assert text == frames[-2][1]["data"]["text"] and "精神挺好" in text
+    if status == "available":
+        assert all(word in text for word in ["381分钟", "07:10", "08:30", "demo-band"])
+    else:
+        assert "381" not in text and "确认" in text
+
+
+async def test_calibration_verified_difference_and_timing(routed, body):
+    run, _, _, results, _ = routed
+    body["context"]["health"] = sleep_record()
+    results[BASELINES] = [baseline(7, 437), baseline(30, 457, valid_days=12)]
+    frames = await run("昨晚睡眠和平时比怎么样？", metrics=["sleep_duration"])
+    text = "".join(d["text"] for k, d in frames if k == "delta")
+    assert all(s in text for s in ["381分钟", "7天", "少56分钟", "07:10", "08:30"])
+    assert "457" not in text
+
+
+async def test_calibration_local_day_in_chat_and_tools(routed, body):
+    run, requests, models, results, _ = routed
+    body["context"].update(
+        now="2026-12-15T23:55:00Z",
+        timezone="Asia/Shanghai",
+        health=sleep_record(synced_at="2026-12-16T07:40:00+08:00"),
+    )
+    results[BASELINES] = [baseline(7, 400)]
+    frames = await run("今天睡眠时长和平时比怎么样？", metrics=["sleep_duration"])
+    assert json.loads(requests[-1].content)["arguments"] == {
+        "metric": "sleep_duration",
+        "date": "2026-12-16",
+    }
+    assert "381" in str(models) and "少19分钟" in str(frames)
+
+
+async def test_calibration_conflict_keeps_other_metrics(routed, body):
+    run, requests, models, _, _ = routed
+    health = sleep_record()
+    health["values"] += [
+        health["values"][0] | {"value": 499},
+        dict(metric="steps", unit="steps", status="available", value=1347, source="band"),
+    ]
+    body["context"]["health"] = health
+    frames = await run(
+        "看看今天健康概览，睡眠时长和平时比怎么样？", metrics=["sleep_duration", "steps"]
+    )
+    assert not requests and "冲突" in str(frames) and "1347步" in str(frames)
+    assert all(n not in str(models) for n in ("381", "499"))
+
+
+async def test_calibration_recent_heart_rate_question_without_day(routed, body):
+    run, _, _, _, _ = routed
+    body["context"]["health"] = sleep_record(
+        metric="heart_rate",
+        unit="bpm",
+        value=88,
+        measured_at=body["context"]["now"],
+        synced_at=body["context"]["now"],
+    )
+    frames = await run("我现在的心率是多少？", metrics=["heart_rate"])
+    assert "88次/分" in str(frames)
+
+
+async def test_calibration_never_contradict_current_report(chat, body, headers):
+    http, _, replies = chat
+    body["input"]["text"] = "我昨晚没睡好，但现在精神很好"
+    body["context"].update(tools=[], health=sleep_record())
+    replies.append(answer("看起来你今天非常疲惫。"))
+    frames = events(
+        await http.post(CHAT, json=body, headers=headers(task={"metrics": ["sleep_duration"]}))
+    )
+    assert "疲惫" not in str(frames) and "精神很好" in str(frames)
+
+
+async def test_calibration_reports_separate_device_correction_and_budget(routed, body):
+    run, requests, _, _, _ = routed
+    body["context"]["health"] = sleep_record()
+    frames = await run(
+        "手表记录的睡眠时长是5小时，其实我睡了7小时，今天只有5分钟，推荐活动",
+        metrics=["sleep_duration"],
+        tools=[],
+    )
+    assert not requests and "睡了7小时" in str(frames) and "381" not in str(frames)
+    assert "有几分钟" not in str(frames)

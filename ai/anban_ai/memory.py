@@ -11,6 +11,7 @@ from .recommendation.features import clean
 from .tools import ToolsClient, unavailable
 
 READ = "get_user_memories"
+SKIP_FOLLOWUP = re.compile("跳过|别问|不用问|不要问|不想回答|不想说|不想解释|不必追问")
 # Only complete objects of an explicit statement are eligible. A recommendation
 # keyword such as "拍下" or "构图" alone does not establish an interest in photography.
 INTERESTS = {
@@ -134,6 +135,8 @@ def _parse(part: str, until: str | None) -> list[Preference]:
     rest = _PREFIX.sub("", part)
     scope = next((s for s in _SCOPES if rest.startswith(s)), "")
     rest = _PREFIX.sub("", rest[len(scope) :])
+    if future and rest.startswith("想") and rest[1:] in ATTR:
+        rest = rest[1:]
     if future and rest in {"不想出楼", "不想出门", "不想去户外"}:
         return [Preference("environment", "室内活动", scope, until=until)]
     match = _OP.match(rest)
@@ -168,6 +171,34 @@ def _parse(part: str, until: str | None) -> list[Preference]:
     ]
 
 
+def _uncertain_scope(text: str) -> bool:
+    # A temporary experience before the comma can coexist with a separate
+    # future request. Keep guards on attribution and speculation across both.
+    return bool(UNCERTAIN.search(re.sub(r"这次|刚才|今天|这回|刚刚|上次", "", text)))
+
+
+def next_preference(text: str) -> Preference | None:
+    """Identify a bounded request only for clarification, never as a durable statement."""
+    text = clean(text)
+    if PRIVATE.search(text) or WITHDRAW.search(text) or _uncertain_scope(text):
+        return None
+    if SKIP_FOLLOWUP.search(text) or re.search(
+        "以后|今后|长期|只限|仅限|只想聊|只(?:是)?下次", text
+    ):
+        return None
+    matches = re.findall(r"(?:^|[,。;!]|但是|但|不过)(?:我)?下次([^,。;!]+)", text)
+    if len(matches) != 1:
+        return None
+    parsed = _parse("以后" + matches[0], None)
+    if len(parsed) == 1 and parsed[0].category in ATTRIBUTES and not parsed[0].negative:
+        return parsed[0]
+    return None
+
+
+def scope_question(item: Preference) -> str:
+    return f"你提到的「{item.scope}{item.subject}」只限下次，还是以后也希望这样安排？可以跳过。"
+
+
 def _statements(text: str, now: datetime) -> list[Preference]:
     text = clean(text)
     if PRIVATE.search(text) or WITHDRAW.search(text):
@@ -190,6 +221,10 @@ def _statements(text: str, now: datetime) -> list[Preference]:
             continue
         for clause in re.split(r",?但(?:是)?|不过|而是", sentence):
             if UNCERTAIN.search(clause):
+                if not _uncertain_scope(clause):
+                    for part in clause.split(",")[1:]:
+                        if part.startswith(("以后", "今后")) and not UNCERTAIN.search(part):
+                            results.extend(_parse(part, until))
                 continue
             for part in clause.split(","):
                 results.extend(_parse(part.strip(), until))
@@ -203,13 +238,23 @@ def candidates(turns: list[dict], context: dict) -> list[dict]:
         raise bad_request()
     now = datetime.fromisoformat(context["now"])
     current = {}
-    for turn in turns:
+    for index, turn in enumerate(turns):
         if turn["role"] != "user":
             continue
         if WITHDRAW.search(clean(turn["text"])):
             current.clear()
             continue
-        for statement in _statements(turn["text"], now):
+        statements = _statements(turn["text"], now)
+        # An elliptical reply can only confirm the immediately preceding,
+        # single user request and our exact scope question. Never parse an
+        # assistant-supplied subject into memory.
+        if index >= 2 and re.fullmatch(r"(?:以后|今后)都这样[吧。!]*", clean(turn["text"])):
+            original, prompt = turns[index - 2 : index]
+            if original["role"] == "user" and prompt["role"] == "assistant":
+                item = next_preference(original["text"])
+                if item and prompt["text"] == scope_question(item):
+                    statements.append(item)
+        for statement in statements:
             current[statement.key] = statement
     if not current:
         return []

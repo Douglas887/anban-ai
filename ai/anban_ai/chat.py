@@ -1,35 +1,57 @@
-"""API11 text conversation. The caller owns session history and persistence."""
+"""API11 conversation. The caller owns session history and persistence."""
 
 import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from datetime import datetime
 from time import time
 from uuid import uuid4
 
 from fastapi.responses import StreamingResponse
 
+from .companion import choose_support, expresses_distress
+from .compound import combined_answer
 from .contracts import SERVICE
 from .dispatch import dispatch, health_day, plan
 from .errors import ServiceError, bad_request, denied
-from .intent import Decision, Intent, recognize
+from .growth import interest_summary
+from .health_reply import MEASUREMENT, asks_for_measurements, health_reply
+from .intent import (
+    GOALS,
+    INTEREST_REVIEW,
+    RECALL,
+    Decision,
+    Intent,
+    activity_request,
+    lookup_blocked,
+    recognize,
+    separate_explanation,
+)
 from .llm.client import LLMClient
 from .llm.errors import ModelError
-from .memory import active_memories
-from .recommendation.followup import explain, introduction, is_followup
+from .memory import SKIP_FOLLOWUP, active_memories, next_preference, scope_question
+from .recommendation.discovery import reply_to_choice
+from .recommendation.followup import direction_request, explain, introduction, is_followup
 from .recommendation.service import (
     chat_limit,
     prepare_recommendation,
     scene_expired,
     select_activities,
 )
-from .recommendation.session import continuing, previous_requests
+from .recommendation.session import CHECK_IN, answering_check_in, continuing, previous_requests
 from .recommendation.validation import checked_text, neutral_opening
 from .security import TaskGrant
-from .state import TurnState, overview
+from .state import TurnState, local_now, overview
 from .tools import ToolsClient
 from .usage import MARKER, Usage, request_text
+from .vision import (
+    DEFAULT_QUESTION,
+    IMAGE_PROMPT,
+    MISSING_IMAGE,
+    ChatVision,
+    select_images,
+    text_turn,
+)
 
 # Conservative input budget: count UTF-8 bytes, plus framing overhead per message.
 MAX_CONTEXT_TOKENS = 32768
@@ -66,13 +88,6 @@ def _cost(message: dict) -> int:
         raise bad_request() from None
 
 
-def _verify_turns(turns: list[dict]) -> None:
-    if any(turn.get("images") for turn in turns):
-        raise ServiceError(503, 20001, "当前对话仅支持文字")
-    if any(not turn["text"].strip() for turn in turns):
-        raise bad_request()
-
-
 def _too_large() -> ServiceError:
     return ServiceError(413, 15002, "对话内容过长，请缩短输入或分段摘要")
 
@@ -80,7 +95,7 @@ def _too_large() -> ServiceError:
 def _background(body: dict, state: TurnState, conversation_only: bool) -> str:
     ctx = body["context"]
     data = {k: ctx[k] for k in ("now", "timezone", "preferences", "scene") if k in ctx}
-    now = datetime.fromisoformat(ctx["now"])
+    now = local_now(ctx)
     if state.reports:
         data["本人自述"] = state.reports
     if body.get("summary"):
@@ -111,12 +126,12 @@ def chat_messages(
     evidence: dict | None = None,
     *,
     separate_cards: bool = False,
+    image_guidance: str = "",
 ) -> list[dict]:
     current = body["input"]
     history = body["history"]
     if current["role"] != "user":
         raise bad_request()
-    _verify_turns([*history, current])
     conversation_only = decision is not None and decision.support.conversation_only
     try:
         background = _background(body, state, conversation_only)
@@ -133,8 +148,11 @@ def chat_messages(
         not conversation_only and (state.reports or "health" in body["context"] or evidence)
     ):
         guidance += state.guidance()
-    prompt = CHAT_PROMPT + guidance + "\n背景资料（JSON 数据）\n" + background
+    prompt = CHAT_PROMPT + guidance + image_guidance + "\n背景资料（JSON 数据）\n" + background
     if evidence:
+        prefs = evidence.get("兴趣偏好")
+        if isinstance(prefs, dict):
+            evidence = evidence | {"兴趣偏好": {"interests": prefs["interests"]}}
         prompt += "\n本轮查询结果或限制（JSON 数据）\n" + _json(evidence)
     system = {"role": "system", "content": prompt}
     question = {"role": "user", "content": current["text"]}
@@ -172,7 +190,7 @@ def _reply_messages(
 async def summarize(llm: LLMClient, body: dict, grant: TaskGrant) -> dict:
     if body["from_seq"] > body["to_seq"]:
         raise bad_request()
-    _verify_turns(body["turns"])
+    body = body | {"turns": [text_turn(t) for t in body["turns"]]}
     usage = Usage.parse(body["context"], "", body["turns"])
     if usage.restricted:
         # A free-form summary cannot identify the origin of a repeated measurement.
@@ -198,12 +216,43 @@ async def summarize(llm: LLMClient, body: dict, grant: TaskGrant) -> dict:
     return {"summary": summary}
 
 
+async def _deltas(
+    stream: AsyncIterator, grant: TaskGrant, task_id: str, expires: float
+) -> AsyncIterator[str]:
+    # Leave the timeout before yielding to the SSE consumer.
+    async with aclosing(stream):
+        while True:
+            grant.check(task_id, [])
+            if time() >= expires:
+                raise denied()
+            async with asyncio.timeout(expires - time()):
+                event = await anext(stream)
+            grant.check(task_id, [])
+            if time() >= expires:
+                raise denied()
+            if event.metadata is not None:
+                return
+            yield event.delta
+
+
 def stream_chat(
-    llm: LLMClient, body: dict, grant: TaskGrant, tools: ToolsClient | None = None
+    llm: LLMClient,
+    body: dict,
+    grant: TaskGrant,
+    tools: ToolsClient | None = None,
+    *,
+    vision: ChatVision | None = None,
 ) -> StreamingResponse:
-    question = body["input"]["text"]
-    _verify_turns([*body["history"], body["input"]])
-    original_history = body["history"]
+    current = body["input"]
+    question = current["text"]
+    if current["role"] != "user" or not (question.strip() or current.get("images")):
+        raise bad_request()
+    recent = body["history"][-MAX_HISTORY:]
+    original_history = [text_turn(t) for t in body["history"]]
+    body = body | {
+        "history": original_history,
+        "input": {"role": "user", "text": question if question.strip() else DEFAULT_QUESTION},
+    }
     usage = Usage.parse(body["context"], question, original_history, body.get("summary", ""))
     if body.get("summary", "").startswith(MARKER):
         body = body | {"summary": ""}
@@ -214,13 +263,36 @@ def stream_chat(
             "summary": "",
             "_restricted": True,
         }
-    request = request_text(question) or question
+    request = reply_to_choice(request_text(question) or question, body["history"])
     state = TurnState.parse(request)
     if usage.records:
         # Individual metrics have already been removed. Keep unrelated readings.
         state = TurnState(state.reports, False)
-    chat_messages(body, state)  # Validate mandatory input before opening the SSE response.
     context = body["context"]
+    links, order = select_images(current, [] if usage.restricted else recent)
+    batch = None
+    if links:
+        if vision is None:
+            raise ServiceError(503, 20001, "图片理解暂不可用，请改用文字描述")
+        # The vision model needs conversational context, not the full personal profile.
+        visual_context = {k: context[k] for k in ("now", "timezone", "scene") if k in context}
+        support = choose_support(
+            question, body["history"], vent=expresses_distress(question), task=False
+        )
+        visual_messages = chat_messages(
+            body | {"context": visual_context},
+            state,
+            image_guidance=IMAGE_PROMPT + order + support.guidance(),
+        )
+        # The system and current messages are always present. Only reuse an
+        # attachment if its turn survived the same context cut as the text.
+        retained = len(visual_messages) - 2
+        if order and not any(t.get("images") for t in recent[len(recent) - retained :]):
+            links = None
+        else:
+            batch = vision.prepare(links, context)
+    else:
+        chat_messages(body, state)  # Validate mandatory input before opening the SSE response.
     task_id = context["task_id"]
     request_id = uuid4().hex
 
@@ -236,11 +308,45 @@ def stream_chat(
         block_id = "text_1"
         yield frame("start", generation)
         parts = []
+
+        def finish(cards: list[dict]):
+            grant.check(task_id, [])
+            text = "".join(parts)
+            block = {"block_id": block_id, "type": "text", "data": {"text": text}}
+            if not text.strip() or not BLOCK.is_valid(block):
+                raise ModelError("invalid_output")
+            yield frame("block", block)
+            for card in cards:
+                grant.check(task_id, [])
+                yield frame("block", card)
+            grant.check(task_id, [])
+            yield frame("done", generation)
+
         try:
             grant.check(task_id, [])
+            if links is None:
+                parts.append(MISSING_IMAGE)
+                yield frame("delta", {"block_id": block_id, "text": MISSING_IMAGE})
+                for item in finish([]):
+                    yield item
+                return
+            if batch is not None:
+                deadline = min(grant.exp, batch.expires)
+                async with asyncio.timeout(deadline - time()):
+                    images = await batch.read(vision.transport, grant, task_id)
+                stream = vision.client.stream(visual_messages, images=images, max_tokens=4096)
+                async with aclosing(_deltas(stream, grant, task_id, deadline)) as deltas:
+                    async for delta in deltas:
+                        parts.append(delta)
+                        yield frame("delta", {"block_id": block_id, "text": delta})
+                for item in finish([]):
+                    yield item
+                return
             explanation_history = [] if usage.sources & {"history", "all"} else original_history
             previous = previous_requests(explanation_history, request)
-            followup = bool(previous) and continuing(request)
+            followup = bool(previous) and (
+                continuing(request) or answering_check_in(explanation_history, request)
+            )
             async with asyncio.timeout(grant.exp - time()):
                 decision = await recognize(
                     llm,
@@ -252,24 +358,47 @@ def stream_chat(
             grant.check(task_id, [])
             explaining = Intent.EXPLAIN in decision.intents
             evidence = {}
-            queries = [] if explaining else plan(decision, request, context, state)
+            past, current = separate_explanation(request) if explaining else ("", request)
+            blocked = lookup_blocked(request)
+            queries = plan(decision, current, context, state) if current and not blocked else []
             queries = [
                 q for q in queries if usage.permits_query(q.name, q.arguments, compare=q.compare)
             ]
-            limit = 0 if explaining else chat_limit(decision, request, followup=followup)
-            filters = {"description": request}
+            activity = activity_request(request, explaining=explaining)
+            limit = chat_limit(decision, activity, followup=followup)
+            direction_question = ""
+            if followup and limit:
+                activity, direction_question = direction_request(activity, body["history"])
+                if direction_question:
+                    limit = 0
+            filters = {"description": activity}
             ranking = {}
-            clarification = explain(question, explanation_history, context) if explaining else ""
+            explanation = explain(past, explanation_history, context) if explaining else ""
+            clarification = direction_question
+            if decision.intents == (Intent.FEEDBACK,):
+                if decision.support.no_questions or SKIP_FOLLOWUP.search(request):
+                    clarification = "好的，我不再追问这次体验。"
+                elif not usage.restricted and (item := next_preference(request)):
+                    clarification = scope_question(item)
             if limit:
                 queries = prepare_recommendation(
-                    queries, context, filters, ranking, previous, tools
+                    queries, context, filters, ranking, previous, None if blocked else tools, usage
                 )
             async with aclosing(
-                dispatch(queries, context, grant, tools, evidence, ranking)
+                dispatch(
+                    queries,
+                    context,
+                    grant,
+                    tools,
+                    evidence,
+                    ranking,
+                    allow_summary=not usage.restricted,
+                )
             ) as progress:
                 async for name, data in progress:
                     yield frame(name, data)
             cards = []
+            needs = None
             reply_context = context
             if limit:
                 needs = ranking["requirements"]
@@ -280,7 +409,7 @@ def stream_chat(
                 elif needs.ambiguous:
                     clarification = "想先确认一下，你这次有几分钟、希望在哪里活动？"
                 elif needs.blocked:
-                    clarification = "先不安排即时活动了。等有空时，告诉我你能用几分钟就好。"
+                    clarification = "暂时不安排即时活动。等有空时，告诉我你能用几分钟就好。"
                 activities = await select_activities(
                     llm,
                     grant,
@@ -288,22 +417,11 @@ def stream_chat(
                     filters,
                     ranking,
                     history=body["history"],
+                    evidence=evidence,
                     limit=limit,
                 )
                 if not activities and previous and not clarification:
                     clarification = "暂时没找到满足这些条件的活动。你想调整哪一项限制？"
-                if (
-                    "免打扰" in request
-                    and "scene" in reply_context
-                    and not ranking.get("scene_pending")
-                    and not scene_expired(reply_context)
-                ):
-                    muted = reply_context["scene"]["muted"]
-                    status = "当前已开启免打扰。" if muted else "当前未开启免打扰。"
-                    grant.check(task_id, [])
-                    parts.append(status)
-                    yield frame("delta", {"block_id": block_id, "text": status})
-                    evidence.pop("当前场景", None)
                 for index, activity in enumerate(activities, 1):
                     card = {
                         "block_id": f"activity_{index}",
@@ -312,10 +430,76 @@ def stream_chat(
                     }
                     if BLOCK.is_valid(card):
                         cards.append(card)
+            if (
+                "免打扰" in current
+                and "scene" in reply_context
+                and not ranking.get("scene_pending")
+                and not scene_expired(reply_context)
+            ):
+                evidence.setdefault("当前场景", reply_context["scene"])
             mixed = bool(
                 evidence.keys() - {"兴趣偏好"}
                 or Intent.REVIEW in decision.intents
                 or "健康概览" in question
+                or asks_for_measurements(request)
+            )
+            if cards and GOALS.search(current) and not evidence.keys() - {"兴趣偏好"}:
+                mixed = False
+            note = ranking.get("sleep_note") if cards else ""
+            if note:
+                if not decision.support.no_questions:
+                    note += CHECK_IN
+                if not evidence.keys() - {"兴趣偏好"} and "健康概览" not in request:
+                    mixed = False
+            elif cards and not mixed and state.energy:
+                note = f"你说自己{state.reports['精力']}，这次按你的感受来选。"
+            if note:
+                grant.check(task_id, [])
+                parts.append(note)
+                yield frame("delta", {"block_id": block_id, "text": note})
+            protect_health = bool(
+                "health" in context
+                or state.disputed
+                or state.reports
+                or usage.records
+                or MEASUREMENT.search(question)
+                or Intent.REVIEW in decision.intents
+            )
+            verified = {
+                k: ranking[k] for k in ("步数", "睡眠时长", "睡眠时长基线") if k in ranking
+            } | evidence
+            review = ""
+            if RECALL.search(current) or INTEREST_REVIEW.search(current):
+                review_context = reply_context
+                if "preferences" not in review_context and "preferences" in ranking:
+                    review_context = review_context | {
+                        "preferences": ranking["preferences"]["interests"]
+                    }
+                review = interest_summary(
+                    current,
+                    review_context,
+                    ranking.get("feedback", []),
+                    body["history"],
+                    ask=not (
+                        cards
+                        or clarification
+                        or decision.support.no_questions
+                        or SKIP_FOLLOWUP.search(request)
+                    ),
+                )
+            clarification = (
+                combined_answer(
+                    decision,
+                    current,
+                    reply_context,
+                    verified,
+                    state,
+                    cards=bool(cards),
+                    clarification=clarification,
+                    explanation=explanation,
+                    review=review,
+                )
+                or clarification
             )
             if clarification:
                 grant.check(task_id, [])
@@ -326,26 +510,33 @@ def stream_chat(
                     body | {"context": reply_context}, state, decision, evidence, cards
                 )
                 pending = []
-                async with aclosing(llm.stream(messages, max_tokens=4096)) as stream:
-                    while True:
-                        grant.check(task_id, [])
-                        async with asyncio.timeout(grant.exp - time()):
-                            event = await anext(stream)
-                        grant.check(task_id, [])
-                        if event.metadata is not None:
-                            break
-                        if limit and (
-                            mixed or parts or pending or not neutral_opening(event.delta)
+                stream = llm.stream(messages, max_tokens=4096)
+                async with aclosing(_deltas(stream, grant, task_id, grant.exp)) as deltas:
+                    async for delta in deltas:
+                        if (
+                            protect_health
+                            or limit
+                            and (mixed or parts or pending or not neutral_opening(delta))
                         ):
-                            pending.append(event.delta)
+                            pending.append(delta)
                             continue
-                        parts.append(event.delta)
-                        yield frame("delta", {"block_id": block_id, "text": event.delta})
+                        parts.append(delta)
+                        yield frame("delta", {"block_id": block_id, "text": delta})
                 if pending:
                     # Claims and their numbers can span multiple model chunks.
-                    checked = checked_text(
-                        "".join(pending), needs, request, reply_context, evidence, bool(cards)
+                    content = "".join(pending)
+                    facts, remainder = health_reply(
+                        content,
+                        request,
+                        reply_context,
+                        verified,
+                        state,
+                        conversation_only=decision.support.conversation_only,
+                        mixed_request=bool(needs or Intent.SCHEDULE in decision.intents),
                     )
+                    if needs and remainder:
+                        remainder = checked_text(remainder, needs, bool(cards))
+                    checked = facts + remainder
                     if checked:
                         grant.check(task_id, [])
                         parts.append(checked)
@@ -355,16 +546,8 @@ def stream_chat(
                     grant.check(task_id, [])
                     parts.append(part)
                     yield frame("delta", {"block_id": block_id, "text": part})
-            text = "".join(parts)
-            block = {"block_id": block_id, "type": "text", "data": {"text": text}}
-            if not text.strip() or not BLOCK.is_valid(block):
-                raise ModelError("invalid_output")
-            yield frame("block", block)
-            for card in cards:
-                grant.check(task_id, [])
-                yield frame("block", card)
-            grant.check(task_id, [])
-            yield frame("done", generation)
+            for item in finish(cards):
+                yield item
             return
         except asyncio.CancelledError:
             # A cancelled HTTP handler has no reader left. A cancelled upstream

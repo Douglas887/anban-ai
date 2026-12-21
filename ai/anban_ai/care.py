@@ -12,9 +12,8 @@ from .errors import ServiceError, bad_request, denied
 from .llm.client import LLMClient
 from .llm.errors import ModelError
 from .memory import ALIASES, active_memories
-from .schedules import timezone_for
 from .security import TaskGrant
-from .state import overview
+from .state import fresh_update, local_now
 from .tools import ToolsClient
 
 # API11 leaves both fields open. Only these positive codes may enter generation.
@@ -57,23 +56,13 @@ def _interest(preferences: list[str]) -> str | None:
     return next((topic for topic in interests if topic not in excluded), None)
 
 
-def _fresh_update(health: dict | None, now: datetime) -> bool:
-    if not health or health["day"] != now.date().isoformat():
-        return False
-    for item in overview(health, now)["values"]:
-        timestamp = item.get("synced_at") or item.get("measured_at")
-        if item["status"] == "available" and timestamp and item["source"].strip():
-            if datetime.fromisoformat(timestamp).astimezone(now.tzinfo).date() == now.date():
-                return True
-    return False
-
-
 @dataclass
 class Assessment:
     reason: str
     now: datetime
     started: float
     deadline: float | None = None
+    health: dict | None = None
 
     def current_time(self) -> datetime:
         return datetime.fromtimestamp(
@@ -142,13 +131,15 @@ class Assessment:
                     raise denied()
                 health = await tools.invoke(HEALTH_TOOL, uuid4().hex, {"date": day})
 
-        if self.reason == "health_check_in" and not _fresh_update(health, self.current_time()):
-            return "insufficient_data"
+        if self.reason == "health_check_in":
+            self.health = health
+            if not fresh_update(health, self.current_time()):
+                return "insufficient_data"
         return self.check_window()
 
 
 def _assessment(reason: str, context: dict) -> Assessment:
-    now = datetime.fromisoformat(context["now"]).astimezone(timezone_for(context["timezone"]))
+    now = local_now(context)
     return Assessment(reason, now, monotonic())
 
 
@@ -245,7 +236,7 @@ async def generate(
     if assessment.check_window():
         raise _changed()
     current = assessment.current_time()
-    if reason == "health_check_in" and current.date() != assessment.now.date():
+    if reason == "health_check_in" and not fresh_update(assessment.health, current):
         raise _changed()
     if interest and interest != _interest(_preferences(context, current, interests_only=True)):
         raise _changed()

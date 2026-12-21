@@ -1,14 +1,15 @@
 """Deterministic screening, evidence-weighted scores and greedy diversity selection."""
 
-import re
 from dataclasses import dataclass
 from statistics import mean
 
 from ..usage import Usage, request_text
-from .constraints import Requirements, clauses
-from .evidence import REJECTED, UNATTRIBUTED, Fact, Profile, facts_for, profile
-from .features import Features, clean, describe, tags
-from .rules import RELATED, TOPICS, WEIGHTS
+from .constraints import Requirements
+from .discovery import Discovery, discovery, explicit_interests, pool_for_step
+from .evidence import Fact, Profile, facts_for, profile
+from .experience import Opinion, assessment, opinions, requested_experience
+from .features import Features, clean, describe
+from .rules import RELATED, WEIGHTS
 from .session import previous_requests, resolve
 
 
@@ -36,35 +37,6 @@ def _affinity(topic: str, features: Features) -> float:
     return 0.5 if any(topic in cluster and cluster & features.topics for cluster in RELATED) else 0
 
 
-def _opinions(
-    feedback: list[dict], history: list[dict], titles: set[str]
-) -> list[tuple[str, float, str]]:
-    statements = [
-        (item["entry"].get("text", ""), "feedback")
-        for item in feedback
-        if item["entry"].get("allow_personalization") is True
-    ]
-    statements.extend((t["text"], "history") for t in history if t["role"] == "user")
-    results = []
-    for line, source in statements:
-        if UNATTRIBUTED.search(line):
-            continue
-        for part in clauses(line):
-            explicit = [name for name in titles if name in part]
-            topics = tags(part, TOPICS)
-            if len(explicit) > 1 or len(topics) > 1 or not (explicit or topics):
-                continue
-            if REJECTED.search(part) or re.search("不太?喜欢|没意思|讨厌|不适合|太难|没用", part):
-                vote = 0
-            elif re.search("喜欢|很投入|有意思|很享受|不错|很有趣|很满意", part):
-                vote = 1
-            else:
-                continue
-            target = "title:" + explicit[0] if explicit else "topic:" + next(iter(topics))
-            results.append((target, vote, source))
-    return results
-
-
 def _energy_fit(energy: str, features: Features) -> float:
     if len(features.intensities) != 1:
         return 0.5
@@ -81,22 +53,38 @@ def _evaluate(
     f: Features,
     req: Requirements,
     preferences: Profile,
-    opinions: list,
+    paths: Discovery,
+    votes: list[Opinion],
+    goal: str | None,
     recent: str,
 ) -> Ranked:
     interests, avoided, places = preferences.topics, preferences.avoided, preferences.places.keys()
     parts = {}
-    positive = set()
+    feedback_fact = None
     title = clean(t["title"])
     duration = t["duration_minutes"]
     goals = req.required.topics
     needs = [_affinity(k, f) for k in sorted(goals)]
+    extra = None
+    matched = sorted(paths.goals.keys() & f.topics)
+    if paths.goals and not goals and not req.step_goal:
+        needs.append(float(bool(matched)))
+        if matched:
+            extra = Fact("goal", f"这项练习与你的成长目标「{paths.goals[matched[0]]}」相关。")
     if req.step_goal:
         needs.append(float("walk" in f.topics))
     if needs:
         parts["need"] = mean(needs)
     affinity = [_affinity(k, f) for k in sorted(interests)]
+    if paths.custom:
+        literal = paths.custom_match(title)
+        affinity.append(float(literal))
+        if literal:
+            extra = Fact("custom", "活动名称与本次提供的自定义兴趣相符。")
     direction = {1: "familiar", 0.5: "related", 0: "discovery"}[max(affinity, default=0)]
+    if direction == "discovery" and (bridge := paths.bridge(f.topics)):
+        direction = "related"
+        extra = bridge
     if affinity or places or avoided:
         matches = list(affinity)
         if places:
@@ -106,6 +94,10 @@ def _evaluate(
         parts["interest"] = mean(matches)
     if req.energy:
         parts["energy"] = _energy_fit(req.energy, f)
+    elif req.sleep_gap:
+        # A shorter night gently favors lower effort, without assigning an energy level.
+        fit = _energy_fit("low", f)
+        parts["energy"] = 0.5 + (fit - 0.5) * req.sleep_gap
     if req.minutes:
         parts["time"] = 0.5 + 0.5 * (duration / req.minutes)
     if req.scene != "unknown" or req.required.places or req.required.social:
@@ -115,18 +107,14 @@ def _evaluate(
         elif req.scene in {"class_break", "lunch_break"}:
             fit = 1 if duration <= 5 and "high" not in f.intensities else 0.5
         parts["scene"] = fit
-    if opinions:
-        targets = {"title:" + title} | {"topic:" + topic for topic in f.topics}
-        votes = [vote for key, vote, _ in opinions if key in targets]
-        parts["feedback"] = mean(votes) if votes else 0.5
-        if votes and parts["feedback"] == 1:
-            positive = {source for key, _, source in opinions if key in targets}
+    if votes:
+        parts["feedback"], feedback_fact = assessment(votes, title, f.topics, goal)
     if interests or req.explore or recent:
         fresh = {"familiar": 1, "related": 0.5, "discovery": 0}[direction] if interests else 1
         if req.explore:
             fresh = {"familiar": 0, "related": 0.5, "discovery": 1}[direction]
         parts["novelty"] = 0 if title in recent else fresh
-    facts = facts_for(duration, f, req, preferences, positive)
+    facts = facts_for(duration, f, req, preferences, feedback_fact, extra)
     activity = {k: t[k] for k in ("title", "instructions", "duration_minutes", "category_id")}
     activity.update(direction=direction, rationale="".join(fact.text for fact in facts))
     if len(f.intensities) == 1:
@@ -153,6 +141,7 @@ def rank(
     feedback: list[dict] | None = None,
     history: list[dict] | None = None,
     needs: Requirements | None = None,
+    growth_goals: list[str] | None = None,
 ) -> list[Ranked]:
     text = filters.get("description", "")
     usage = Usage.parse(context, text, history)
@@ -167,6 +156,10 @@ def rank(
             feedback = []
     req = needs or resolve(filters, context, previous)
     prefs = profile(context, filters, req.scene)
+    if req.explore:
+        for topic in explicit_interests(filters.get("description", ""), context):
+            if topic not in prefs.avoided:
+                prefs.topics[topic] = "request"
     turns = (history or [])[-12:]
     eligible_templates = []
     seen_ids = set()
@@ -195,12 +188,28 @@ def rank(
     targets.update(
         "topic:" + topic for _, features in eligible_templates for topic in features.topics
     )
-    opinions = [vote for vote in _opinions(feedback or [], turns, titles) if vote[0] in targets]
+    observations = opinions(
+        feedback or [],
+        turns,
+        {clean(t["title"]) for t in templates},
+        filters.get("description", ""),
+    )
+    votes = [v for v in observations if v.target in targets]
+    paths = discovery(
+        context,
+        filters,
+        prefs,
+        observations,
+        [] if usage.profile else growth_goals or [],
+        req.explore,
+    )
     recent = "\n".join(clean(t["text"]) for t in turns if t["role"] == "assistant")
     if not any(title in recent for title in titles):
         recent = ""
+    goal = requested_experience(filters.get("description", ""))
     candidates = [
-        _evaluate(t, features, req, prefs, opinions, recent) for t, features in eligible_templates
+        _evaluate(t, features, req, prefs, paths, votes, goal, recent)
+        for t, features in eligible_templates
     ]
     selected = []
 
@@ -215,14 +224,8 @@ def rank(
 
     while candidates and len(selected) < limit:
         eligible = candidates
-        if (
-            req.explore
-            and len(selected) == limit - 1
-            and not any(row.activity["direction"] == "discovery" for row in selected)
-        ):
-            eligible = [
-                r for r in candidates if r.activity["direction"] == "discovery"
-            ] or candidates
+        if req.explore:
+            eligible = pool_for_step(candidates, selected, limit, filters.get("description", ""))
         best = min(eligible, key=priority)
         selected.append(best)
         candidates.remove(best)

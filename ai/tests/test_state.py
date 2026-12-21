@@ -145,3 +145,45 @@ def test_bad_time_sequence_and_nonfinite_number_never_reach_comparison():
     result = overview({"day": TODAY, "values": [row]}, NOW)
     assert "value" not in result["values"][0]
     assert "mean" not in comparisons(SLEEP, [{**BASELINE, "mean": 10**400}], NOW.date(), NOW)[0]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"source": "  "},
+        {"value": 1441},
+        {"metric": "activity_duration", "value": 2000},
+        {"metric": "steps", "unit": "steps", "value": 123.5},
+        {"metric": "heart_rate", "unit": "bpm", "value": 9999},
+        {
+            "metric": "heart_rate",
+            "unit": "bpm",
+            "value": 89,
+            "measured_at": "2026-12-16T08:00:00+08:00",
+            "synced_at": "2026-12-16T10:58:00+08:00",
+        },
+        {"synced_at": "2026-12-15T09:00:00+08:00"},
+    ],
+)
+def test_calibration_excludes_unreliable_data(changes):
+    row = overview({"day": TODAY, "values": [SLEEP | changes]}, NOW)["values"][0]
+    assert row["status"] != "available" and "value" not in row
+
+
+def test_calibration_replay_and_conflict_are_distinct():
+    one = SLEEP | {"measured_at": "2026-12-16T06:00:00+08:00"}
+    repeated = overview({"day": TODAY, "values": [one, dict(one)]}, NOW)
+    assert [r.get("value") for r in repeated["values"]] == [420]
+    conflict = overview({"day": TODAY, "values": [one, one | {"value": 330}]}, NOW)
+    assert all(r.get("reason") == "conflict" and "value" not in r for r in conflict["values"])
+
+
+def test_calibration_bad_baseline_and_valid_past_day():
+    assert "difference" not in comparisons(SLEEP, [BASELINE | {"mean": 2000}], NOW.date(), NOW)[0]
+    previous = SLEEP | {
+        "metric": "heart_rate",
+        "unit": "bpm",
+        "value": 77,
+        "measured_at": "2026-12-15T10:00:00+08:00",
+    }
+    assert overview({"day": "2026-12-15", "values": [previous]}, NOW)["values"][0]["value"] == 77

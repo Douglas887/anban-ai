@@ -2,9 +2,9 @@
 
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
-from .state import REJECT, UNITS
+from .state import REJECT, UNITS, local_now, replacements
 
 METRICS = {
     "sleep_duration": "睡眠|睡觉|昨晚|昨夜",
@@ -54,6 +54,9 @@ SOURCE_NAMES = {
     "个人资料": "profile",
     "个性化": "profile",
     "反馈": "feedback",
+    "上次体验": "feedback",
+    "上次的体验": "feedback",
+    "历史体验": "feedback",
     "评价": "feedback",
     "记忆": "memory",
     "历史": "history",
@@ -108,6 +111,11 @@ class Usage:
 
     def apply(self, text: str, today: date, *, current: bool, allow_restore: bool = True) -> None:
         """Replay user statements in order. Ordinary opt-outs expire after one turn."""
+        if corrected_metrics := replacements(text):
+            day = _day(text, today)
+            self.records.update(
+                (metric, today.isoformat() if day == "*" else day) for metric in corrected_metrics
+            )
         for clause in PARTS.split(text):
             clause = re.sub(r"\s+", "", clause)
             if not clause or re.search(r"^(?:如果|假如|比如|朋友说|同学说|室友说)", clause):
@@ -160,7 +168,7 @@ class Usage:
         cls, context: dict, text: str, history: list[dict] | None = None, summary: str = ""
     ) -> "Usage":
         usage = cls()
-        today = datetime.fromisoformat(context["now"]).date()
+        today = local_now(context).date()
         # A summary can only carry restrictions. It cannot grant or restore access.
         for line in summary.splitlines():
             if line.startswith(MARKER):

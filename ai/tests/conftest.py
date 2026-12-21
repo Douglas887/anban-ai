@@ -31,6 +31,8 @@ def keys(monkeypatch):
     monkeypatch.setenv("AI_TOOLS_SERVICE_TOKEN", "")
     monkeypatch.setenv("AI_TIMETABLE_MODEL", "")
     monkeypatch.setenv("AI_TIMETABLE_IMAGE_HOSTS", "")
+    monkeypatch.setenv("AI_CHAT_VISION_MODEL", "")
+    monkeypatch.setenv("AI_CHAT_IMAGE_HOSTS", "")
     service, task = "s" * 40, "t" * 40
     monkeypatch.setenv("AI_SERVICE_SECRET", service)
     monkeypatch.setenv("AI_TASK_SECRET", task)
