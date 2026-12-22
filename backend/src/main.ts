@@ -1,3 +1,7 @@
+import {ToolCards} from './tools/cards';
+import {readToolsConfig} from './tools/config';
+import {ToolsService} from './tools/service';
+import {ToolQueries} from './tools/queries';
 import {NotificationService} from './notifications/service';
 import {CareService} from './notifications/care';
 import {CareScheduler} from './notifications/queue';
@@ -25,7 +29,7 @@ import {readAiConfig} from './ai/config';
 import {AiChatProvider} from './ai/chat';
 import {resolve} from 'node:path';
 async function main(){
- const c=config(process.env),aiConfig=readAiConfig(process.env),infra=new Infrastructure(c.REDIS_URL);
+ const c=config(process.env),aiConfig=readAiConfig(process.env),toolsConfig=readToolsConfig(process.env),infra=new Infrastructure(c.REDIS_URL);
  let huawei:HuaweiService|undefined;
  let calendar:CalendarService|undefined;
  let chat:ChatService|undefined;
@@ -46,9 +50,12 @@ async function main(){
   const push=new PushService(infra.db,auth,new Map(),cipher,()=>new Date(),async(tx,user,source)=>!!await care.resolve(tx,user,source),(tx,user,id)=>care.verifyDelivery(tx,user,id));
   const notifications=new NotificationService(infra.db,auth,push,()=>new Date(),care.sources);
   careQueue=new CareScheduler(care,infra.redis,push);
-  const aiProvider=aiConfig?new AiChatProvider(aiConfig,(id,attempt)=>chat!.aiAuthority(id,attempt)):undefined;
+  const aiProvider:AiChatProvider|undefined=aiConfig?new AiChatProvider(aiConfig,async(id,attempt)=>{const authority=await chat!.aiAuthority(id,attempt);const grant=await tools?.readTaskGrant(id,attempt);return grant?{...authority,scope:tools!.scopeOf(grant),expires_at:Math.min(authority.expires_at,+grant.expires_at)}:authority;}):undefined;
   chat=new ChatService(infra.db,auth,infra.redis,aiProvider,()=>new Date(),(actor,id)=>files.accessForActor(actor,id),memory,feedback,care);
-  @Module({imports:[createModule(auth,new ProfileService(infra.db,auth,infra.redis,feedback),huawei,health,calendar,chat,files,memory,activity,feedback,notifications),ScheduleModule.forRoot()],providers:[{provide:CareScheduler,useValue:careQueue},{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
+  const profiles=new ProfileService(infra.db,auth,infra.redis,feedback);
+  const tools:ToolsService|undefined=toolsConfig?new ToolsService(toolsConfig,chat,new ToolQueries(profiles,health,calendar,activity,memory,feedback)):undefined;
+  if(tools){chat.toolCards=new ToolCards(tools);chat.toolScopeGuard=(tx,user,task)=>tools.verifyTaskScope(tx,user,task);}
+  @Module({imports:[createModule(auth,profiles,huawei,health,calendar,chat,files,memory,activity,feedback,notifications,tools),ScheduleModule.forRoot()],providers:[{provide:CareScheduler,useValue:careQueue},{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
   class Root{}
   const app=await NestFactory.create(Root);
   configure(app);

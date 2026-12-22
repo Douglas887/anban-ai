@@ -29,6 +29,10 @@ export class NotificationService {
     settings(t: string) { return this.access.read(t, async (tx, user) => careView(await tx.user_settings.findUnique({ where: { user_id: user } }))); }
     patch(t: string, input: CarePatch, key: string) {
         return this.access.write(t, 'care.patch', key, input, async (tx, user) => {
+            return this.patchInTransaction(tx,user,input);
+        });
+    }
+    async patchInTransaction(tx:Tx,user:string,input:CarePatch){
             if (input.paused_until && +new Date(input.paused_until) <= +this.clock())
                 throw new ApiError(400, 90001, 'Pause must be future');
             if (input.types) {
@@ -41,8 +45,8 @@ export class NotificationService {
             const row = await tx.user_settings.upsert({ where: { user_id: user }, create: { user_id: user, ...data, care_version: 2 }, update: { ...data, care_version: { increment: 1 } } });
             await tx.care_tasks.updateMany({ where: { user_id: user, status: { in: ['queued', 'evaluating'] } }, data: { status: 'cancelled', lease_key: null, lease_until: null } });
             return careView(row);
-        });
     }
+
     async own(tx: Tx, user: string, id: string) { return await tx.notifications.findFirst({ where: { id, user_id: user, deleted_at: null } }) ?? missing(); }
     async view(tx: Tx, user: string, n: Prisma.notificationsGetPayload<{}>) { const m = n.message_id ? await tx.messages.findFirst({ where: { id: n.message_id, deleted_at: null, status: 'completed', conversation: { user_id: user, deleted_at: null } } }) : null; return { id: n.id, category: n.kind, title: n.title, body: n.kind === 'care' ? (m?.body ?? 'New care message') : n.body, created_at: n.created_at.toISOString(), ...(n.read_at ? { read_at: n.read_at.toISOString() } : {}), ...(m ? { conversation_id: m.conversation_id, message_id: m.id } : {}) }; }
     detail(t: string, id: string) { return this.access.read(t, async (tx, user) => this.view(tx, user, await this.own(tx, user, id))); }

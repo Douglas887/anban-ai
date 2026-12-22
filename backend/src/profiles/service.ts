@@ -49,7 +49,11 @@ export class ProfileService {
   if(cacheAvailable)try{await this.redis?.set(cache,'complete','EX',600);}catch{}
   return result;
  }
- private async profile(tx:Tx,id:string){
+ async profileSnapshotInTransaction(tx:Tx,id:string){
+  const user=await tx.users.findUniqueOrThrow({where:{id}});
+  return {version:user.profile_version,profile:await this.profile(tx,id),interests:await this.selected(tx,id,"interests"),goals:await this.selected(tx,id,"goals")};
+ }
+ async profile(tx:Tx,id:string){
   const row=await tx.user_profiles.findUnique({where:{user_id:id}});
   return row?visible({nickname:row.nickname,avatar_file_id:row.avatar_file_id,grade:row.grade,bio:row.bio,wake_time:row.wake_time,sleep_time:row.sleep_time}):{};
  }
@@ -58,7 +62,7 @@ export class ProfileService {
   return {timezone:row?.timezone??'Asia/Shanghai',preview:row?.preview??'summary',push_enabled:row?.push_enabled??false,feedback_use:row?.feedback_use??false,
    care:careView(row)};
  }
- private async selected(tx:Tx,id:string,kind:'interests'|'goals'){
+ async selected(tx:Tx,id:string,kind:'interests'|'goals'){
   if(kind==='interests')return (await tx.user_interests.findMany({where:{user_id:id},include:{interest:{include:{category:true}}},orderBy:{normalized_name:'asc'}})).map(x=>visible({id:x.interest_id??x.id,name:x.interest?.name??x.custom_name!,category:x.interest?.category.name}));
   return (await tx.user_goals.findMany({where:{user_id:id},include:{goal:true},orderBy:{normalized_name:'asc'}})).map(x=>({id:x.goal_id??x.id,name:x.goal?.name??x.custom_text!}));
  }
@@ -77,13 +81,17 @@ export class ProfileService {
   return tx.goals.findMany({select:{id:true,name:true},orderBy:{id:'asc'}});
  });}
  patchProfile(token:string,key:string,input:ProfilePatch){return this.write(token,'profile.patch',key,input,async(tx,id)=>{
+  return this.patchProfileInTransaction(tx,id,input);
+ });}
+ async patchProfileInTransaction(tx:Tx,id:string,input:ProfilePatch){
   if(input.avatar_file_id){
    const file=await tx.files.findUnique({where:{id:input.avatar_file_id}});
    if(!file||file.user_id!==id||file.status!=='ready'||file.purpose!=='avatar'||file.expires_at&&+file.expires_at<=Date.now())reject('头像文件不可用');
   }
   await tx.user_profiles.upsert({where:{user_id:id},create:{user_id:id,...input},update:input});
+  await tx.users.update({where:{id},data:{profile_version:{increment:1}}});
   return this.profile(tx,id);
- });}
+ }
  patchSettings(token:string,key:string,input:SettingsPatch){return this.write(token,'settings.patch',key,input,async(tx,id)=>{
   if(input.timezone)try{new Intl.DateTimeFormat('en',{timeZone:input.timezone}).format();}catch{reject('时区无效');}
   const before=await tx.user_settings.findUnique({where:{user_id:id}});
@@ -96,6 +104,9 @@ export class ProfileService {
   return visible({status:u.onboarding_status,step:u.onboarding_step});
  });}
  replace(token:string,key:string,kind:'interests'|'goals',input:Choice){return this.write(token,kind+'.replace',key,input,async(tx,id)=>{
+  return this.replaceInTransaction(tx,id,kind,input);
+ });}
+ async replaceInTransaction(tx:Tx,id:string,kind:'interests'|'goals',input:Choice){
   const ids=[...new Set(input.preset_ids)];
   const catalog=kind==='interests'?await tx.interests.findMany({where:{id:{in:ids}}}):await tx.goals.findMany({where:{id:{in:ids}}});
   if(catalog.length!==ids.length)reject('预设条目不存在');
@@ -116,6 +127,7 @@ export class ProfileService {
     await tx.user_goals.upsert({where:{user_id_normalized_name:{user_id:id,normalized_name}},create:{id:randomUUID(),user_id:id,normalized_name,...data},update:data});
    }
   }
+  await tx.users.update({where:{id},data:{profile_version:{increment:1}}});
   return this.selected(tx,id,kind);
- });}
+ }
 }

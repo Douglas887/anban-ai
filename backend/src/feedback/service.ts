@@ -1,3 +1,4 @@
+import {clearToolPreviews} from '../tools/invalidate';
 import {PrismaClient,user_feedback} from '@prisma/client';
 import {randomUUID} from 'node:crypto';
 import {AuthService} from '../auth/service';
@@ -13,7 +14,7 @@ export class FeedbackService{
  async own(tx:Tx,user:string,id:string){return await tx.user_feedback.findFirst({where:{id,user_id:user,deleted_at:null}})??missing();}
  async eligible(tx:Tx,user:string,r:user_feedback){return r.user_id===user&&!r.deleted_at&&r.allow_personalization&&(await tx.user_settings.findUnique({where:{user_id:user}}))?.feedback_use===true;}
  async view(tx:Tx,r:user_feedback){const tags=await tx.feedback_tag_relations.findMany({where:{feedback_id:r.id},orderBy:{tag_id:'asc'}}),a=await tx.feedback_analysis.findUnique({where:{feedback_id:r.id}});return {id:r.id,recommendation_id:r.recommendation_id,outcome:r.outcome,entry:{...(r.rating!==null?{rating:r.rating}:{}),...(r.text!==null?{text:r.text}:{}),...(tags.length?{tag_ids:tags.map(t=>t.tag_id)}:{}),allow_personalization:r.allow_personalization},version:r.version,...(a&&a.source_version===r.version&&await this.eligible(tx,r.user_id,r)?{analysis:{classification:a.classification,...(a.followup?{followup:a.followup}:{})}}:{})};}
- async invalidate(tx:Tx,user:string,id?:string){
+ async invalidate(tx:Tx,user:string,id?:string){await clearToolPreviews(tx,user);
   await tx.users.update({where:{id:user},data:{feedback_version:{increment:1},feedback_forget_before:this.clock()}});
   await tx.feedback_analysis.deleteMany({where:{feedback:{user_id:user,...(id?{id}:{})}}});
   const cs=await tx.memory_candidates.findMany({where:{user_id:user,status:'pending',feedback_id:id??{not:null}}});for(const c of cs)await this.memory.clearCandidate(tx,c,'invalid');

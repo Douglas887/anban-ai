@@ -13,7 +13,7 @@ import {addDays,calendarDays,dayBounds,localDay,midnight} from '../health/time';
 const includeTerm={slots:{orderBy:{slot_no:'asc' as const}},courses:{where:{deleted_at:null},orderBy:[{created_at:'asc' as const},{id:'asc' as const}],include:{schedules:{where:{active_position:{not:null}},orderBy:{position:'asc' as const},include:{first_slot:true,last_slot:true,exceptions:true}}}}};
 export class CalendarService{
  readonly access:CalendarAccess;
- private eventOps:EventOperations;
+ readonly eventOps:EventOperations;
  readonly imports:TimetableImports;
  constructor(readonly db:PrismaClient,auth:AuthService,readonly redis:Redis,readonly clock=()=>new Date(),recognizer?:TimetableRecognizer){
   this.access=new CalendarAccess(db,auth);this.eventOps=new EventOperations(db,this.access,(tx,user,start,end)=>this.busy(tx,user,start,end),clock);
@@ -38,7 +38,7 @@ export class CalendarService{
  async busy(tx:Tx,user:string,start:Date,end:Date){return [...expandCourses(await this.allTerms(tx,user),start,end),...expandEvents(await this.allEvents(tx,user),start,end)].sort((a,b)=>+a.start-+b.start);}
  private async timezone(tx:Tx,user:string){return (await tx.user_settings.findUnique({where:{user_id:user}}))?.timezone??'Asia/Shanghai';}
  private period(p:Period){return {start:p.start.toISOString(),end:p.end.toISOString()};}
- private async table(tx:Tx,user:string,id:string,start?:string,end?:string){
+ async table(tx:Tx,user:string,id:string,start?:string,end?:string){
   const term=this.termData(await this.rawTerm(tx,user,id));
   if(!!start!==!!end)throw new ApiError(400,90001,'课表起止日期须成对提交');
   const result={semester_id:id,version:term.version,courses:term.courses.map(c=>({...c,version:term.version})),exceptions:term.exceptions};
@@ -109,13 +109,15 @@ export class CalendarService{
   await tx.schedule_exceptions.upsert({where:{schedule_id_occurrence_key:{schedule_id:schedule.id,occurrence_key}},create:{id:randomUUID(),schedule_id:schedule.id,occurrence_key,...data},update:data});
   await this.assertCourse(tx,user,raw.id,course.id);const next=await this.bumpTerm(tx,raw.id);await this.access.log(tx,user,'semester',raw.id,'course.exception',raw.version,next.version,undefined,input);return this.table(tx,user,raw.id);
  });}
- freeTime(token:string,date:string,min:number){return this.access.read(token,async(tx,user)=>{
+ freeTime(token:string,date:string,min:number){return this.access.read(token,(tx,user)=>this.freeTimeInTransaction(tx,user,date,min));}
+ async freeTimeInTransaction(tx:Tx,user:string,date:string,min:number){
   const tz=await this.timezone(tx,user),{start,end}=dayBounds(date,tz);return gaps(start,end,await this.busy(tx,user,start,end),min).map(p=>this.period(p));
- });}
- events(token:string,input:{start_date:string;end_date:string}){return this.access.read(token,async(tx,user)=>{
+ }
+ events(token:string,input:{start_date:string;end_date:string}){return this.access.read(token,(tx,user)=>this.eventsInTransaction(tx,user,input));}
+ async eventsInTransaction(tx:Tx,user:string,input:{start_date:string;end_date:string}){
   calendarDays(input.start_date,input.end_date);const tz=await this.timezone(tx,user);
   return expandEvents(await this.allEvents(tx,user),midnight(input.start_date,tz),dayBounds(input.end_date,tz).end).map(o=>({id:o.id,details:o.details,version:o.version,occurrence_date:o.occurrence_date}));
- });}
+ }
  createEventInTransaction(tx:Tx,user:string,input:{event:EventInput;allow_conflict:boolean}){return this.eventOps.createInTransaction(tx,user,input);}
  createEvent(token:string,input:{event:EventInput;allow_conflict:boolean},key:string){return this.eventOps.create(token,input,key);}
  updateEvent(token:string,id:string,input:EventUpdate,key:string){return this.eventOps.update(token,id,input,key);}
@@ -140,7 +142,8 @@ export class CalendarService{
   }
   return results.map(p=>this.period(p));
  });}
- currentScene(token:string){return this.access.read(token,async(tx,user)=>{
+ currentScene(token:string){return this.access.read(token,(tx,user)=>this.currentSceneInTransaction(tx,user));}
+ async currentSceneInTransaction(tx:Tx,user:string){
   const now=this.clock(),tz=await this.timezone(tx,user),day=localDay(now,tz),bounds=dayBounds(day,tz),busy=await this.busy(tx,user,bounds.start,bounds.end),current=busy.filter(p=>+p.start<=+now&&+p.end>+now),classes=busy.filter(p=>p.kind==='course');
   const settings=await tx.user_settings.findUnique({where:{user_id:user}}),clock=wallParts(now,tz).clock.slice(0,5),quiet=!!settings?.quiet_start&&!!settings.quiet_end&&(settings.quiet_start<=settings.quiet_end?clock>=settings.quiet_start&&clock<settings.quiet_end:clock>=settings.quiet_start||clock<settings.quiet_end);
   let muted=!settings?.care_enabled||quiet||!!settings.paused_until&&+settings.paused_until>+now||current.some(p=>p.mute_care);
@@ -150,7 +153,7 @@ export class CalendarService{
   if(!active)return {scene:'unknown',muted};
   const next=classes.find(p=>+p.start>+now),before=classes.some(p=>+p.end<=+now);
   return {scene:before&&next?'class_break':before&&!next?'classes_finished':'free_time',until:(next?.start??bounds.end).toISOString(),muted};
- });}
+ }
  recognize(token:string,input:{semester_id:string;file_ids:string[]},key:string){return this.imports.recognize(token,input,key);}
  importStatus(token:string,id:string){return this.imports.status(token,id);}
  confirmImport(token:string,input:ConfirmInput,key:string){return this.imports.confirm(token,input,key);}

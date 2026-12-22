@@ -23,6 +23,10 @@
 
 点击确认后，向 `POST /api/v1/message-actions/act_01/confirm` 提交 `{"version":1,"selected_fields":["daily_limit"]}` 和独立幂等键。拒绝时向 reject 提交同一版本。日程操作按完整业务对象确认，不能截断必填字段。
 
+API12后端仅凭当前任务真实SQL预览重建profile_card、memory_card、schedule_card。data保持operation、preview_id、fields三个字段；fields._preview存只读conflicts与expires_at。模型提供的差异、action_id或action_version不能作为执行依据，同一预览只绑定一个块。服务能力未声明或任务未获准时，不接收可执行预览卡片。
+
+profile_card的可选字段仅限已展示的profile.nickname等资料路径、整体interests/goals，或关怀设置的平铺键；_preview不可选择，静默起止须成对。其余五种预览整体确认。当前选中完成回答、来源、会话、目标版本及有效期在确认和幂等重放前均重新核验；后续变化不能借旧成功结果恢复权限。源删除、重新生成、重选及撤权清理待确认副本，已独立确认的业务保留。AI生产调度和手机实际展示仍需后续联调。
+
 ## 服务端校验顺序
 
 1. 检查协议版本、允许的块类型、必填字段和时长等约束。工具返回的 preview_id 必须属于当前任务，忽略模型自行声称的业务授权。

@@ -5,10 +5,36 @@ import {AiConfig} from './config';
 import {AuthorizeTask,taskToken} from './auth';
 import {AiClient,Fetch} from './client';
 import {parseSse,protocolError} from './sse';
+import {scopeSchema} from '../tools/auth';
 const id=z.string().min(1).max(80);
 const generation=z.object({generation_id:z.string().min(1)}).strict();
 const delta=z.object({block_id:id,text:z.string().min(1).max(64000)}).strict();
-const block=z.object({block_id:id,type:z.literal('text'),data:z.object({text:z.string().min(1).max(64000)}).strict()}).strict();
+const block=z.object({block_id:id,type:z.string().min(1).max(40),data:z.unknown().refine(v=>v!==undefined)}).strict();
+const textData=z.object({text:z.string().min(1).max(64000)}).strict();
+const progress=z.object({call_id:z.string().min(1).max(128),tool_name:z.string().min(1).max(64)}).strict();
+const progressEnd=progress.extend({ok:z.boolean()}).strict();
+const previewTypes={
+ preview_create_event:'schedule_card',preview_update_event:'schedule_card',preview_delete_event:'schedule_card',
+ preview_profile_update:'profile_card',preview_memory_update:'memory_card',preview_activity_schedule:'schedule_card',
+ preview_care_settings:'profile_card',
+} as const;
+const card=z.object({operation:z.enum(['preview_create_event','preview_update_event','preview_delete_event','preview_profile_update','preview_memory_update','preview_activity_schedule','preview_care_settings']),preview_id:z.string().min(1).max(64),fields:z.record(z.string(),z.unknown())}).strict();
+function mapBlock(raw:unknown,advertised:Set<string>,tools:string[]){
+ const parsed=block.safeParse(raw);if(!parsed.success)return protocolError();const b=parsed.data;
+ if(!advertised.has(b.type))return protocolError();
+ if(b.type==='text'){
+  const data=textData.safeParse(b.data);if(!data.success)return protocolError();
+  return {type:'block' as const,block_id:b.block_id,block_type:'text',data:data.data};
+ }
+ if(['profile_card','memory_card','schedule_card'].includes(b.type)){
+  const data=card.safeParse(b.data);if(!data.success)return protocolError();
+  if(!tools.includes(data.data.operation)||previewTypes[data.data.operation]!==b.type)return protocolError();
+  // The SQL preview alone supplies display fields and action credentials.
+  return {type:'block' as const,block_id:b.block_id,block_type:b.type,data:{operation:data.data.operation,preview_id:data.data.preview_id,fields:{}}};
+ }
+ // Existing protocol handling turns unsupported blocks into safe text.
+ return {type:'block' as const,block_id:b.block_id,block_type:b.type,data:{}};
+}
 export class AiChatProvider implements ChatProvider{
  readonly images=false;readonly client:AiClient;
  constructor(readonly config:AiConfig,readonly authorize:AuthorizeTask,request:Fetch=fetch){this.client=new AiClient(config,request);}
@@ -18,20 +44,33 @@ export class AiChatProvider implements ChatProvider{
   const abort=()=>{controller.abort();cleanup();};signal.addEventListener('abort',abort,{once:true});controller.signal.addEventListener('abort',cleanup,{once:true});timer=setTimeout(abort,120000);timer.unref();
   try{
    signal.throwIfAborted();if(context.images?.length)throw new ApiError(503,20001,'图片理解能力尚未接入');
-   await this.client.discover(controller.signal);
+   const capabilities=await this.client.discover(controller.signal);
    const authority=await this.authorize(context.task_id,context.attempt??0);controller.signal.throwIfAborted();if(authority.task_id!==context.task_id||authority.grant_version!==context.attempt)protocolError();
+   const authorizedScope=scopeSchema.parse(authority.scope??{});
+   const tools=capabilities.capabilities.tool_calling===true?authorizedScope.tools:[];
    clearTimeout(timer);timer=setTimeout(abort,Math.max(1,Math.min(authority.expires_at-Date.now(),120000)));timer.unref();
    const memories=context.memories?.map(({id,content,category,source,confirmed_at,valid_until,status,version})=>({id,content,category,source,confirmed_at,...(valid_until?{valid_until}:{}),status,version}));
-   const request={context:{task_id:context.task_id,now:context.now,timezone:context.timezone,tools:[],...(memories?{memories}:{})},history:context.history.filter(turn=>turn.text.trim()).map(({role,text})=>({role,text})),input:{role:'user',text:context.input.text}};
+   const request={context:{task_id:context.task_id,now:context.now,timezone:context.timezone,tools,...(memories?{memories}:{})},history:context.history.filter(turn=>turn.text.trim()).map(({role,text})=>({role,text})),input:{role:'user',text:context.input.text}};
    const response=await this.client.call('chat',controller.signal,request,await taskToken(this.config,authority));body=response.body??undefined;
    if(!body||!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream'))protocolError();
-   let seq=0,started=false;const finalized=new Set<string>();
+   let seq=0,started=false;const finalized=new Set<string>(),advertised=new Set(capabilities.block_types);
+   const calls=new Map<string,{name:string;ended:boolean}>();
    for await(const event of parseSse(body!,controller.signal)){
     if(event.id!==++seq)protocolError();
     if(!started){if(event.event!=='start'||!generation.safeParse(event.data).success||(event.data as any).generation_id!==context.task_id)protocolError();started=true;continue;}
     if(event.event==='delta'){const value=delta.safeParse(event.data);if(!value.success)return protocolError();if(finalized.has(value.data.block_id))protocolError();yield {type:'delta',...value.data};}
-    else if(event.event==='block'){const value=block.safeParse(event.data);if(!value.success)return protocolError();if(finalized.has(value.data.block_id))protocolError();finalized.add(value.data.block_id);yield {type:'block',block_id:value.data.block_id,block_type:'text',data:value.data.data};}
-    else if(event.event==='done'){if(!generation.safeParse(event.data).success||(event.data as any).generation_id!==context.task_id||!finalized.size)protocolError();abort();yield {type:'done'};return;}
+    else if(event.event==='block'){const value=mapBlock(event.data,advertised,tools);if(finalized.has(value.block_id))protocolError();finalized.add(value.block_id);yield value;}
+    else if(event.event==='tool_start'){
+     const value=progress.safeParse(event.data);if(!value.success)return protocolError();
+     if(!tools.includes(value.data.tool_name)||calls.has(value.data.call_id)||calls.size>=100)return protocolError();
+     calls.set(value.data.call_id,{name:value.data.tool_name,ended:false});yield {type:'tool_start',...value.data};
+    }
+    else if(event.event==='tool_end'){
+     const value=progressEnd.safeParse(event.data);if(!value.success)return protocolError();const call=calls.get(value.data.call_id);
+     if(!call||call.ended||call.name!==value.data.tool_name)return protocolError();
+     call.ended=true;yield {type:'tool_end',...value.data};
+    }
+    else if(event.event==='done'){if(!generation.safeParse(event.data).success||(event.data as any).generation_id!==context.task_id||!finalized.size||[...calls.values()].some(c=>!c.ended))protocolError();abort();yield {type:'done'};return;}
     else if(event.event==='error'||event.event==='cancelled')throw new ApiError(502,20002,'AI生成未完成');else protocolError();
    }throw new ApiError(502,20002,'AI生成流提前结束');
   }catch(error){if(error instanceof ApiError)throw error;throw new ApiError(503,20001,'AI服务暂不可用');}finally{abort();}

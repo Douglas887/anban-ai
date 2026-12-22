@@ -6,6 +6,7 @@ import {Metric} from '../huawei/provider';
 import {ManualInput,Range,ListQuery,CorrectionInput} from './schemas';
 import {addDays,calendarDays,dayBounds,localDay,midnight} from './time';
 import {METRICS,UNITS,Observation,Coverage,summarizeMetric,aggregateValues,aggregation,windowCovered} from './statistics';
+export type HealthSourceScope={authorization_id:string;generation:number};
 type Tx=Prisma.TransactionClient;
 type Actor=Awaited<ReturnType<AuthService['authorize']>>;
 type Source={id:string;authorization_id:string;authorization:{id:string;user_id:string;provider:string}};
@@ -65,11 +66,12 @@ export class HealthService{
    return {data:this.manualView(row),resource:{kind:'health_manual',id:row.id}};
   });
  }
- manualList(token:string,input:ListQuery){return this.read(token,async(tx,id,tz)=>{
+ manualList(token:string,input:ListQuery){return this.read(token,(tx,id,tz)=>this.manualListInTransaction(tx,id,tz,input));}
+ async manualListInTransaction(tx:Tx,id:string,tz:string,input:ListQuery){
   const {start,end}=this.bounds(input,tz),cursor=this.cursor(input.cursor,{user:id,kind:'manual',start:input.start_date,end:input.end_date,tz});
   const rows=await tx.manual_health_records.findMany({where:{user_id:id,at:{gte:start,lt:end},...(cursor.id?{OR:[{at:{lt:cursor.at}},{at:cursor.at,id:{lt:cursor.id}}]}:{})},orderBy:[{at:'desc'},{id:'desc'}],take:input.limit+1});
   const page=this.page(rows,input.limit,cursor.binding,r=>r.at);return {...page,items:page.items.map(r=>this.manualView(r))};
- });}
+ }
  manualDelete(token:string,id:string,key:string){return this.write(token,'health.manual.delete',key,{id},async(tx,user)=>{
   const row=await tx.manual_health_records.findFirst({where:{id,user_id:user}});if(!row)return absent();
   await tx.manual_health_records.delete({where:{id}});
@@ -92,12 +94,12 @@ export class HealthService{
   const anchored={measured_at:{gte:start,lt:end},ends_at:null};
   return metric==='sleep_duration'?{OR:[{ends_at:{gte:start,lt:end}},anchored]}:metric==='heart_rate'?{measured_at:{gte:start,lt:end}}:{OR:[{measured_at:{lt:end},ends_at:{gt:start}},anchored]};
  }
- private async load(tx:Tx,id:string,start:Date,end:Date){
-  const raw=await Promise.all(METRICS.map(async metric=>({metric,rows:await this.table(tx,metric).findMany({where:{source:{authorization:{user_id:id}},...this.window(metric,start,end)},include:includeSource,take:50001})})));
+ private async load(tx:Tx,id:string,start:Date,end:Date,scope?:HealthSourceScope){
+  const raw=await Promise.all(METRICS.map(async metric=>({metric,rows:await this.table(tx,metric).findMany({where:{source:{authorization:{user_id:id},...(scope?{authorization_id:scope.authorization_id}:{})},...(scope?{generation:scope.generation}:{}),...this.window(metric,start,end)},include:includeSource,take:50001})})));
   if(raw.reduce((n,r)=>n+r.rows.length,0)>50000)throw new ApiError(422,13001,'数据量过大，请缩小日期范围');
   const corrections=await this.correctionMap(tx,id,raw.flatMap(r=>r.rows));
   const rows=raw.flatMap(({metric,rows})=>rows.map(r=>this.observation(r,metric,corrections)));
-  const tasks=await tx.health_sync_tasks.findMany({where:{state:'success',covered_from:{lt:end},covered_to:{gt:start},batch:{authorization:{user_id:id}}},include:{batch:{select:{authorization_id:true,generation:true}}}});
+  const tasks=await tx.health_sync_tasks.findMany({where:{state:'success',covered_from:{lt:end},covered_to:{gt:start},batch:{authorization:{user_id:id},...(scope?{authorization_id:scope.authorization_id,generation:scope.generation}:{})}},include:{batch:{select:{authorization_id:true,generation:true}}}});
   const coverage:Coverage[]=tasks.map(t=>({metric:t.metric as Metric,authorizationId:t.batch.authorization_id,generation:t.batch.generation,from:t.covered_from!,to:t.covered_to!}));
   return {rows,coverage};
  }
@@ -114,18 +116,19 @@ export class HealthService{
   }
   return index;
  }
- private async daily(tx:Tx,id:string,tz:string,days:string[],now:Date){
-  const {rows,coverage}=await this.load(tx,id,midnight(days[0],tz),dayBounds(days.at(-1)!,tz).end),index=this.indexed(days,tz,rows);
+ private async daily(tx:Tx,id:string,tz:string,days:string[],now:Date,scope?:HealthSourceScope){
+  const {rows,coverage}=await this.load(tx,id,midnight(days[0],tz),dayBounds(days.at(-1)!,tz).end,scope),index=this.indexed(days,tz,rows);
   return days.map(day=>({day,values:METRICS.map(metric=>summarizeMetric(day,tz,metric,index.get(day)!,coverage,now))}));
  }
- overview(token:string,date?:string){return this.read(token,async(tx,id,tz)=>{
-  const [result]=await this.daily(tx,id,tz,[date??localDay(new Date(),tz)],new Date());return {day:result.day,values:result.values.map(v=>v.reading)};
- });}
+ overview(token:string,date?:string){return this.read(token,(tx,id,tz)=>this.overviewInTransaction(tx,id,tz,date));}
+ async overviewInTransaction(tx:Tx,id:string,tz:string,date?:string,scope?:HealthSourceScope){
+  const [result]=await this.daily(tx,id,tz,[date??localDay(new Date(),tz)],new Date(),scope);return {day:result.day,values:result.values.map(v=>v.reading)};
+ }
  summaries(token:string,input:Range){return this.read(token,async(tx,id,tz)=>{
   const {days}=this.bounds(input,tz);return (await this.daily(tx,id,tz,days,new Date())).map(r=>({day:r.day,values:r.values.map(v=>v.reading)}));
  });}
- private async baselineRows(tx:Tx,id:string,tz:string,date:string,metric:Metric,now:Date){
-  const days=calendarDays(addDays(date,-30),addDays(date,-1)),data=await this.daily(tx,id,tz,days,now);
+ async baselineRows(tx:Tx,id:string,tz:string,date:string,metric:Metric,now:Date,scope?:HealthSourceScope){
+  const days=calendarDays(addDays(date,-30),addDays(date,-1)),data=await this.daily(tx,id,tz,days,now,scope);
   return [7,30].map(window=>{
    const values=data.slice(-window).map(r=>r.values.find(v=>v.reading.metric===metric)!).filter(v=>v.reading.status==='available'&&v.reading.value!==undefined);
    const cumulativeToday=date===localDay(now,tz)&&(metric==='steps'||metric==='activity_duration');
@@ -133,14 +136,14 @@ export class HealthService{
   });
  }
  baselines(token:string,input:{date:string;metric:Metric}){return this.read(token,(tx,id,tz)=>this.baselineRows(tx,id,tz,input.date,input.metric,new Date()));}
- trends(token:string,input:{metric:Metric;range?:string;start_date?:string;end_date?:string;granularity:string}){
-  return this.read(token,async(tx,id,tz)=>{
+ trends(token:string,input:{metric:Metric;range?:string;start_date?:string;end_date?:string;granularity:string}){return this.read(token,(tx,id,tz)=>this.trendsInTransaction(tx,id,tz,input));}
+ async trendsInTransaction(tx:Tx,id:string,tz:string,input:{metric:Metric;range?:string;start_date?:string;end_date?:string;granularity:string},scope?:HealthSourceScope){
    const now=new Date(),end=input.range?localDay(now,tz):input.end_date!,length=({'1d':1,'7d':7,'30d':30,'90d':90,'1y':365} as Record<string,number>)[input.range??''];
    const start=input.range?addDays(end,1-length):input.start_date!,days=calendarDays(start,end),metric=input.metric;
    const granularity=input.granularity==='auto'?(days.length<=90?'day':'week'):input.granularity;
    if(granularity==='hour'){
     if(metric!=='heart_rate'||days.length>31)throw new ApiError(422,13001,'小时统计仅支持31天以内的心率样本');
-    const from=midnight(start,tz),until=dayBounds(end,tz).end,{rows,coverage}=await this.load(tx,id,from,until),points=[];
+    const from=midnight(start,tz),until=dayBounds(end,tz).end,{rows,coverage}=await this.load(tx,id,from,until,scope),points=[];
     const heart=rows.filter(r=>r.metric===metric&&!r.invalid);
     for(let at=+from;at<+until;at+=3600000){
      const finish=Math.min(+until,at+3600000),samples=heart.filter(r=>+r.start>=at&&+r.start<finish);
@@ -148,9 +151,9 @@ export class HealthService{
      const status=!samples.length?'missing':bad?'incomparable':finish<=+now&&windowCovered(samples,coverage,metric,new Date(at),new Date(finish))?'available':'partial';
      points.push({at:new Date(at).toISOString(),status,...(samples.length&&!bad?{value:Math.round(samples.reduce((n,r)=>n+(r.correctedValue??r.value),0)/samples.length*10000)/10000}:{})});
     }
-    return {metric,granularity,unit:UNITS[metric],aggregation:'sample_mean',points,baselines:await this.baselineRows(tx,id,tz,end,metric,now)};
+    return {metric,granularity,unit:UNITS[metric],aggregation:'sample_mean',points,baselines:await this.baselineRows(tx,id,tz,end,metric,now,scope)};
    }
-   const data=await this.daily(tx,id,tz,days,now),groups=new Map<string,typeof data>();
+   const data=await this.daily(tx,id,tz,days,now,scope),groups=new Map<string,typeof data>();
    for(const r of data){
     const at=granularity==='month'?r.day.slice(0,7)+'-01':granularity==='week'?addDays(r.day,-((new Date(r.day+'T00:00:00Z').getUTCDay()+6)%7)):r.day;
     groups.set(at,[...(groups.get(at)??[]),r]);
@@ -160,18 +163,18 @@ export class HealthService{
     if(granularity==='week'&&list.length<7||granularity==='month'&&list.length!==new Date(Date.UTC(Number(at.slice(0,4)),Number(at.slice(5,7)),0)).getUTCDate())if(aggregate.status==='available')aggregate.status='partial';
     return {at:midnight(at,tz).toISOString(),status:aggregate.status,...(aggregate.value!==undefined?{value:aggregate.value}:{})};
    });
-   return {metric,granularity,unit:UNITS[metric],aggregation:granularity==='day'?'daily':aggregation(metric),points,baselines:await this.baselineRows(tx,id,tz,end,metric,now)};
-  });
- }
- readings(token:string,metric:Metric,input:ListQuery){return this.read(token,async(tx,id,tz)=>{
+   return {metric,granularity,unit:UNITS[metric],aggregation:granularity==='day'?'daily':aggregation(metric),points,baselines:await this.baselineRows(tx,id,tz,end,metric,now,scope)};
+  }
+ readings(token:string,metric:Metric,input:ListQuery){return this.read(token,(tx,id,tz)=>this.readingsInTransaction(tx,id,tz,metric,input));}
+ async readingsInTransaction(tx:Tx,id:string,tz:string,metric:Metric,input:ListQuery,scope?:HealthSourceScope){
   const {start,end}=this.bounds(input,tz),cursor=this.cursor(input.cursor,{user:id,kind:'reading',metric,start:input.start_date,end:input.end_date,tz});
-  const rows=await this.table(tx,metric).findMany({where:{source:{authorization:{user_id:id}},AND:[this.window(metric,start,end),...(cursor.id?[{OR:[{measured_at:{lt:cursor.at}},{measured_at:cursor.at,id:{lt:cursor.id}}]}]:[])]},include:includeSource,orderBy:[{measured_at:'desc'},{id:'desc'}],take:input.limit+1});
+  const rows=await this.table(tx,metric).findMany({where:{source:{authorization:{user_id:id},...(scope?{authorization_id:scope.authorization_id}:{})},...(scope?{generation:scope.generation}:{}),AND:[this.window(metric,start,end),...(cursor.id?[{OR:[{measured_at:{lt:cursor.at}},{measured_at:cursor.at,id:{lt:cursor.id}}]}]:[])]},include:includeSource,orderBy:[{measured_at:'desc'},{id:'desc'}],take:input.limit+1});
   const map=await this.correctionMap(tx,id,rows),page=this.page(rows,input.limit,cursor.binding,r=>r.measured_at);
   return {...page,items:page.items.map(r=>{
    const o=this.observation(r,metric,map);
    return {id:r.id,start:r.measured_at.toISOString(),...(r.ends_at?{end:r.ends_at.toISOString()}:{}),value:{metric,unit:UNITS[metric],status:o.broken||!Number.isFinite(o.value)?'incomparable':'available',source:o.source,...(Number.isFinite(o.value)?{value:o.value}:{}),measured_at:r.measured_at.toISOString(),synced_at:r.synced_at.toISOString()},...(o.correctedValue!==undefined?{corrected_value:o.correctedValue}:{}),invalid:!!o.invalid,version:r.version};
   })};
- });}
+ }
  private correctionView(r:health_record_corrections){return {id:r.id,record_id:r.record_id,metric:r.metric,kind:r.kind,...(r.value!==null?{value:Number(r.value)}:{}),...(r.note!==null?{note:r.note}:{}),revoked:!!r.revoked_at,version:r.version,current:r.is_current,record_version:r.record_version};}
  corrections(token:string,input:{limit:number;cursor?:string}){return this.read(token,async(tx,id)=>{
   const cursor=this.cursor(input.cursor,{user:id,kind:'correction'});
