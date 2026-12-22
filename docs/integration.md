@@ -99,3 +99,20 @@ API12范围见[受控工具](api/ai-tools.md)和[实施计划](superpowers/plans
 后端本轮152项默认测试和226项隔离SQL/Redis测试通过，共378项；十一迁移重复应用、schema diff、构建、Prisma与已有真实FastAPI文字互通通过。项目实际库未应用迁移。已有通知测试曾一次等待provider超时，后续完整回归未复现，仍保留诊断并记录未明根因。完整边界和复现入口见后端说明。
 
 三方下一步交接：总工程师提供可信任务范围登记与卡片确认规则；AI负责人接入七种预览调度并按声明能力输出预览引用；Android负责人核对fields._preview只读展示、字段选择、确认/拒绝和失效处理。授权界面、范围授予策略与生产凭据轮换需单独落实，不能为联调直接放开22工具。真实模型和华为读取仍保持关闭。
+
+## 五分钟课间联调记录
+
+本地 `lmk/integration` 纳入后端 `89b78df`、Android `f60a204`，合并提交 `bcb729e`。SSH 拉取审批超时，改用 GitHub 连接器读取 `dev` 的 `b7ac48a`。对照共同基线，AI 六个差异文件和根目录 .gitignore 按远端 blob ID 逐一核对，快照提交 `a18e09e`。这次同步保留文件内容，后续网络恢复时仍需 fetch 并合入 dev 原始历史。没有推送共享分支。
+
+从仓库根目录运行以下离线检查，依赖已安装的后端依赖和 AI 测试环境。
+
+```powershell
+npm --prefix backend run build
+ai/.venv/Scripts/python.exe backend/scripts/check-break-cards.py
+```
+
+脚本复用 AI 的 FastAPI 测试、模型和工具替身，把四个场景的对话事件交给 Node 桥接和消息块处理函数。工具进度跳过，未启动数据库、真实模型或手机。四个 AI 用例通过，但六张 activity_card 全部降级为文字，可接受的推荐 ID 为零，检查打印 BLOCKED 并以非零状态结束。此检查用于定位转换边界，不验证生成任务事务或手机端体验。
+
+下一步需在后端按授权核对模板和时长，在本人生成任务事务内保存推荐并补发 recommendation_id。继续拒绝模型自行指定的业务 ID。接着验证 Android 接受、开始、暂停、继续、本人确认完成、反馈和再次推荐，检查未授权反馈不会被使用。当前生产任务权限仍为空。
+
+本轮后端默认 152 项及 AI 关怀、日程、推荐 329 项通过，Node 到真实 FastAPI 的文字互通使用 FakeLLM 通过。Docker 未启动，本机未找到 Android SDK，隔离 SQL 和模拟器全流程尚未验证。
