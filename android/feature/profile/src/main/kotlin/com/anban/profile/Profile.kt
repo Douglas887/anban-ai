@@ -29,43 +29,43 @@ fun Profile(vm: ClientModel, go: (String) -> Unit) {
     var password by remember { mutableStateOf("") }
     var next by remember { mutableStateOf("") }
     Page("我的") {
-        val user = state.user
-        Panel(sage) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Box(
-                    Modifier.size(60.dp).clip(CircleShape).background(pine),
-                    contentAlignment = Alignment.Center,
+        Load(vm, getUsersMeOverview) { data ->
+            val overview = data.obj()
+            val profile = overview.child("profile")
+            val name = profile.str("nickname").ifBlank { state.user.str("username") }
+            Panel(sage) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text(
-                        user.str("username").take(1).uppercase(),
-                        color = Color.White,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Column(Modifier.weight(1f)) {
-                    Heading(user.str("nickname").ifBlank { user.str("username") })
-                    Hint("安伴号  " + user.str("public_id"))
-                }
-            }
-            Load(vm, getUsersMeOverview) { data ->
-                val progress = data.obj().child("completeness")
-                if (progress.containsKey("percent")) {
-                    val n = progress.num("percent")
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Hint("资料完整度")
-                        Hint("$n%")
+                    Box(
+                        Modifier.size(56.dp).background(pine, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            name.take(1).uppercase(),
+                            color = Color.White,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
-                    LinearProgressIndicator(
-                        progress = { n / 100f },
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-                        trackColor = Color.White.copy(.8f),
-                    )
+                    Column(Modifier.weight(1f)) {
+                        Heading(name)
+                        Hint("安伴号  " + state.user.str("public_id"))
+                    }
                 }
+                val percent = overview.child("completeness").num("percent")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Hint("资料完整度")
+                    Hint("$percent%")
+                }
+                LinearProgressIndicator(
+                    progress = { percent / 100f },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                    trackColor = Color.White.copy(.8f),
+                )
             }
+            ProfileEditors(vm, overview)
         }
         Panel {
             MenuRow(Icons.Outlined.Psychology, "记忆与偏好") { go("memory") }
@@ -88,34 +88,6 @@ fun Profile(vm: ClientModel, go: (String) -> Unit) {
                 go("health")
             }
         }
-        Fold(Icons.Outlined.Badge, "个人资料") {
-            Load(vm, getUsersMeProfile) { result ->
-                val p = result.obj()
-                var fields by remember(p) { mutableStateOf(empty) }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    mapOf(
-                            "nickname" to "昵称",
-                            "grade" to "年级",
-                            "bio" to "简介",
-                            "wake_time" to "起床 HH:mm",
-                            "sleep_time" to "睡觉 HH:mm",
-                        )
-                        .forEach { (k, label) ->
-                            Field(label, if (fields.containsKey(k)) fields.str(k) else p.str(k)) {
-                                fields = fields.with(k to it.ifBlank { null })
-                            }
-                        }
-                    Primary("保存资料", fields.isNotEmpty()) {
-                        vm.run {
-                            send(patchUsersMeProfile, body = fields)
-                            vm.notice("资料已保存")
-                        }
-                    }
-                }
-            }
-        }
-        Choices(vm, true)
-        Choices(vm, false)
         Load(vm, getUsersMeSettings) { result ->
             val s = result.obj()
             Panel {
@@ -185,59 +157,4 @@ fun Profile(vm: ClientModel, go: (String) -> Unit) {
             }
         }
     }
-}
-
-@Composable
-private fun Choices(vm: ClientModel, interest: Boolean) {
-    var open by remember { mutableStateOf(false) }
-    val title = if (interest) "兴趣" else "成长目标"
-    Panel {
-        MenuRow(
-            if (interest) Icons.Outlined.Interests else Icons.Outlined.Flag,
-            title,
-            expanded = open,
-        ) {
-            open = !open
-        }
-    }
-    if (open)
-        Load(vm, if (interest) getInterests else getGoals) { options ->
-            Load(vm, if (interest) getUsersMeInterests else getUsersMeGoals) { current ->
-                val ids = options.rows().map { it.id }.toSet()
-                var chosen by
-                    remember(current) {
-                        mutableStateOf(current.rows().map { it.id }.intersect(ids))
-                    }
-                var custom by
-                    remember(current) {
-                        mutableStateOf(
-                            current
-                                .rows()
-                                .filter { it.id !in ids }
-                                .joinToString("、") { it.str("name") }
-                        )
-                    }
-                Panel {
-                    options.rows().forEach { t ->
-                        Toggle(t.str("name"), t.id in chosen) {
-                            chosen = if (it) chosen + t.id else chosen - t.id
-                        }
-                    }
-                    Field("自定义，用顿号分隔", custom) { custom = it }
-                    Primary("保存$title") {
-                        vm.run {
-                            send(
-                                if (interest) putUsersMeInterests else putUsersMeGoals,
-                                body =
-                                    obj(
-                                        "preset_ids" to chosen,
-                                        "custom" to custom.split("、").filter { it.isNotBlank() },
-                                    ),
-                            )
-                            open = false
-                        }
-                    }
-                }
-            }
-        }
 }

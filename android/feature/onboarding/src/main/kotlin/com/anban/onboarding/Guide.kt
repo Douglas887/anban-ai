@@ -32,19 +32,12 @@ fun Guide(vm: ClientModel) {
         vm.run {
             if (!skip) {
                 if (interests.isNotBlank())
-                    send(
-                        putUsersMeInterests,
-                        body =
-                            obj(
-                                "preset_ids" to emptyList<String>(),
-                                "custom" to interests.split("、"),
-                            ),
+                    saveTags(
+                        true,
+                        emptyList(),
+                        interests.split("、").map { it.trim() }.filter { it.isNotEmpty() },
                     )
-                if (goal.isNotBlank())
-                    send(
-                        putUsersMeGoals,
-                        body = obj("preset_ids" to emptyList<String>(), "custom" to listOf(goal)),
-                    )
+                if (goal.isNotBlank()) saveTags(false, emptyList(), listOf(goal))
             }
             send(
                 patchUsersMeOnboarding,
