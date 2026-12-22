@@ -1,3 +1,5 @@
+import {clearToolPreviews} from '../tools/invalidate';
+import type {ToolCards} from '../tools/cards';
 import {CareService} from '../notifications/care';
 import {FeedbackService} from '../feedback/service';
 import {MemoryService} from '../memory/service';
@@ -15,6 +17,9 @@ import {Interval} from '@nestjs/schedule';
 type MessageRow=Prisma.messagesGetPayload<{include:{attachments:true}}>;
 const terminalStates=['completed','failed','cancelled'];
 export class ChatService{
+ private toolSweepCursor?:string;
+ toolCards?:ToolCards;
+ toolScopeGuard?: (tx:Tx,user:string,task:Awaited<ReturnType<ChatService["rawTask"]>>)=>Promise<unknown>;
  readonly access:ChatAccess;
  readonly runner:GenerationRunner;
  constructor(readonly db:PrismaClient,auth:AuthService,readonly redis:Redis,provider?:ChatProvider,readonly clock=()=>new Date(),readonly imageAccess?:(actor:Actor,id:string)=>Promise<{url:string;expires_at:string}>,readonly memory?:MemoryService,readonly feedback?:FeedbackService,readonly care?:CareService){this.access=new ChatAccess(db,auth);this.runner=new GenerationRunner(this,provider);}
@@ -36,12 +41,13 @@ export class ChatService{
  messageView(r:MessageRow){return {id:r.id,...(r.read_at?{read_at:r.read_at.toISOString()}:{}),seq:r.seq,sender:r.sender,status:r.status,...(r.body!==null?{text:r.body}:{}),...(r.blocks?{blocks:r.blocks}:{}),...(r.attachments.length?{file_ids:[...r.attachments].sort((a,b)=>a.position-b.position).map(a=>a.file_id)}:{}),...(r.parent_message_id?{parent_message_id:r.parent_message_id,version_no:r.version_no,is_selected:r.is_selected}:{}),version:r.version};}
  async ownMessage(tx:Tx,user:string,id:string){const row=await tx.messages.findFirst({where:{id,deleted_at:null,conversation:{user_id:user,deleted_at:null}},include:{attachments:true}});return row??missing();}
  async rawTask(tx:Tx,user:string,id:string){const task=await tx.ai_generation_tasks.findFirst({where:{id,conversation:{user_id:user,deleted_at:null},input:{deleted_at:null}},include:{conversation:true,input:true,result:{include:{attachments:true}}}});if(!task||task.input.version!==task.input_version||!task.result||task.result.deleted_at)return missing();return task;}
- async careRefsValid(tx:Tx,user:string,refs:unknown){if(refs===null||refs===undefined)return true;if(!Array.isArray(refs))return false;if(!refs.length)return true;return !!this.care&&await this.care.verifyRefs(tx,user,refs);}
- async verifyTask(tx:Tx,user:string,task:Awaited<ReturnType<ChatService['rawTask']>>){
+ async careRefsValid(tx:Tx,user:string,refs:unknown,receipt?:{memory_version?:number;care_settings_digest?:string;schedule_count?:number}){if(refs===null||refs===undefined)return true;if(!Array.isArray(refs))return false;if(!refs.length)return true;return !!this.care&&await this.care.verifyRefs(tx,user,refs,receipt);}
+ async verifyTask(tx:Tx,user:string,task:Awaited<ReturnType<ChatService['rawTask']>>,memoryVersion?:number,receipt?:{memory_version?:number;care_settings_digest?:string;schedule_count?:number}){
   await this.access.verify(tx,{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id});
-  if(!await this.careRefsValid(tx,user,task.care_refs))return changed();
+  await this.toolScopeGuard?.(tx,user,task);
+  if(!await this.careRefsValid(tx,user,task.care_refs,receipt))return changed();
   if(this.feedback&&task.feedback_version!==null&&task.feedback_enabled!==null)await this.feedback.verify(tx,user,task.feedback_version,task.feedback_enabled);
-  if(this.memory&&task.memory_version!==null)await this.memory.verifyGeneration(tx,user,task.memory_version,task.memory_valid_until);
+  if(this.memory&&task.memory_version!==null)await this.memory.verifyGeneration(tx,user,memoryVersion??task.memory_version,task.memory_valid_until);
   if(task.conversation.content_epoch!==task.conversation_epoch||task.input.version!==task.input_version||task.input.deleted_at||task.conversation.deleted_at)return changed();
  }
  async aiAuthority(id:string,attempt:number){
@@ -78,16 +84,20 @@ export class ChatService{
   const task=await tx.ai_generation_tasks.findUniqueOrThrow({where:{id},include:{result:true}});if(terminalStates.includes(task.state))return;
   if(!task.result)return changed();
   if(state==='completed'){
+   await this.invalidateAnswerPreviews(tx,user,task.input_message_id,id);
    await tx.messages.updateMany({where:{parent_message_id:task.input_message_id,is_selected:true},data:{is_selected:false,selected_parent_id:null}});
    await tx.messages.update({where:{id:task.result.id},data:{body:outputText(blocks??[]),blocks:json(blocks??[]),status:'completed',is_selected:true,selected_parent_id:task.input_message_id,version:{increment:1}}});
   }else{
+   const pending=await tx.ai_tool_previews.findMany({where:{grant:{task_id:id},status:'pending'},select:{id:true}});await clearToolPreviews(tx,user,pending.map(p=>p.id));
    await tx.messages.update({where:{id:task.result.id},data:{status:'interrupted',version:{increment:1}}});
    await tx.message_actions.updateMany({where:{message_id:task.result.id,status:'pending'},data:{status:'invalid',payload:json({}),version:{increment:1}}});
   }
   await tx.ai_generation_tasks.update({where:{id},data:{state,finished_at:this.clock(),lease_until:null,error_code:code??null}});
   await this.emit(tx,id,state==='completed'?'done':state==='cancelled'?'cancelled':'error',state==='failed'?{code:code??20001,message:'生成未完成，请查询任务或稍后重新生成',request_id:randomUUID(),retryable:[20001,20002,20004].includes(code??20001)}:{generation_id:id,...(state==='completed'?{message_id:task.result.id}:{})});
  }
+ async invalidateAnswerPreviews(tx:Tx,user:string,prompt:string,except?:string){const rows=await tx.ai_tool_previews.findMany({where:{user_id:user,status:'pending',grant:{task:{input_message_id:prompt,...(except?{id:{not:except}}:{})}}},select:{id:true}});await clearToolPreviews(tx,user,rows.map(r=>r.id));}
  private async newTask(tx:Tx,user:string,conversation:string,prompt:string,actor:Actor){
+  await this.invalidateAnswerPreviews(tx,user,prompt);
   const conv=await this.own(tx,user,conversation),input=await this.ownMessage(tx,user,prompt);
   if(await tx.ai_generation_tasks.count({where:{state:{in:['queued','running']},conversation:{user_id:user}}})>=20)throw new ApiError(429,90007,'待处理任务过多');
   const count=await tx.messages.count({where:{conversation_id:conversation,deleted_at:null}});if(count>=10000)throw new ApiError(422,15006,'会话消息数量超过上限');
@@ -114,6 +124,7 @@ export class ChatService{
   for(const task of tasks)await this.finish(tx,user,task.id,'cancelled');
  }
  private async erase(tx:Tx,user:string,conversation:string,ids?:string[]){
+  const previews=await tx.ai_tool_previews.findMany({where:{user_id:user,status:'pending',grant:{task:{conversation_id:conversation,...(ids?{OR:[{result:{id:{in:ids}}},{input_message_id:{in:ids}}]}:{})}}},select:{id:true}});await clearToolPreviews(tx,user,previews.map(p=>p.id));
   await this.memory?.invalidateMessages(tx,user,conversation,ids);
   const where={conversation_id:conversation,...(ids?{id:{in:ids}}:{})};
   await tx.message_attachments.deleteMany({where:{message:where}});
@@ -140,6 +151,7 @@ export class ChatService{
   const message=await this.ownMessage(tx,user,id);this.checkVersion(message.version,expected);
   if(message.sender!=='assistant'||message.status!=='completed'||!message.parent_message_id||!message.generation_task_id)return changed();
   const task=await this.rawTask(tx,user,message.generation_task_id);if(task.state!=='completed')return changed();
+  await this.invalidateAnswerPreviews(tx,user,message.parent_message_id,task.id);
   await tx.messages.updateMany({where:{parent_message_id:message.parent_message_id,is_selected:true},data:{is_selected:false,selected_parent_id:null}});
   const updated=await tx.messages.update({where:{id},data:{is_selected:true,selected_parent_id:message.parent_message_id,version:{increment:1}},include:{attachments:true}});await tx.conversation_summaries.deleteMany({where:{conversation_id:message.conversation_id}});
   return {conversation_id:message.conversation_id,data:this.messageView(updated)};
@@ -160,15 +172,16 @@ export class ChatService{
   const action=await tx.message_actions.findFirst({where:{id,message:{deleted_at:null,conversation:{user_id:user,deleted_at:null}}},include:{message:true}});if(!action)return missing();this.checkVersion(action.version,input.version);
   if(action.status!=='pending'||action.expires_at&&+action.expires_at<=+this.clock()||action.message.status!=='completed'||!action.message.generation_task_id)throw new ApiError(409,15001,'操作卡已失效');
   await this.rawTask(tx,user,action.message.generation_task_id);
+  if(action.preview_id&&this.toolCards)return this.toolCards.action(tx,user,id,input,confirm);
   if(confirm)throw new ApiError(503,20001,'受控预览与业务执行器尚未接入');
   await tx.message_actions.update({where:{id},data:{status:'rejected',payload:json({}),version:{increment:1}}});return {conversation_id:action.message.conversation_id,data:{changed:true}};
- });}
+ },async(tx,user,replay)=>{if(this.toolCards){const a=await tx.message_actions.findUnique({where:{id}});if(a?.preview_id)await this.toolCards.guard(tx,user,id,replay);}});}
  streamBatch(token:string,id:string,last:number){return this.access.read(token,async(tx,user)=>{
   const task=await this.rawTask(tx,user,id);if(last>task.last_event_id)throw new ApiError(400,90001,'事件游标超出任务范围');
   const rows=await tx.generation_events.findMany({where:{task_id:id,seq:{gt:last},expires_at:{gt:new Date()}},orderBy:{seq:'asc'},take:200});
   if(last<task.last_event_id&&(!rows.length||rows[0].seq!==last+1))throw new ApiError(410,15003,'事件重放窗口已过，请查询任务');
   return {events:rows.map(e=>({id:e.seq,event:e.kind,data:e.payload})),terminal:terminalStates.includes(task.state),last_event_id:task.last_event_id};
  });}
- @Interval(15000) recover(){return this.runner.recover();}
+ @Interval(15000) async recover(){const rows=await this.db.ai_tool_previews.findMany({where:{status:'pending',...(this.toolSweepCursor?{id:{gt:this.toolSweepCursor}}:{})},orderBy:{id:'asc'},select:{id:true,user_id:true},take:100});this.toolSweepCursor=rows.length===100?rows[rows.length-1].id:undefined;for(const row of rows)await this.access.user(row.user_id,async tx=>{const p=await tx.ai_tool_previews.findUnique({where:{id:row.id},include:{grant:true}});if(!p||p.status!=='pending')return;try{if(+p.expires_at<=Date.now()||p.grant.revoked_at)throw Error();const t=await this.rawTask(tx,row.user_id,p.grant.task_id);await this.verifyTask(tx,row.user_id,t);}catch{await clearToolPreviews(tx,row.user_id,[row.id]);}});return this.runner.recover();}
  onModuleDestroy(){return this.runner.close();}
 }

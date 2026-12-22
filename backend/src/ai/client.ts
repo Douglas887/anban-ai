@@ -24,5 +24,6 @@ export class AiClient{
  async discover(signal:AbortSignal){
   const h=health.parse(await this.discovery('health',signal)),v=serviceVersion.parse(await this.discovery('version',signal)),c=capabilities.parse(await this.discovery('capabilities',signal));
   if(h.status!=='ready'||v.protocol_version.split('.')[0]!==c.protocol_version.split('.')[0]||c.capabilities.text_chat!==true||c.capabilities.streaming!==true||!c.block_types.includes('text'))throw new ApiError(503,20001,'AI文字服务能力不可用');
+  return c;
  }
 }

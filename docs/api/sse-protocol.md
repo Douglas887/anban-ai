@@ -27,6 +27,8 @@
 
 内部流用 context.task_id 关联本次请求，开始和结束事件携带此值作为 generation_id。内部 done 不要求 message_id，业务后端落库后再为 App 补齐。工具失败若可继续，只发 tool_end 和自然语言说明。终止事件只能有一个。
 
+API12仅在能力声明与任务范围都允许时接收tool_start/tool_end，最多100个唯一call_id，名称必须匹配、开始结束成对；参数和凭据不进入事件。写入App流前再核对实际SQL grant、call_id及tool_name，不以模型声明证明发生过调用。预览卡片先由后端绑定真实预览、重建差异与action标识，再进入现有块校验和持久流；模型不能提交后端私有trusted_card事件。取消、撤权及来源失效仍经过逐片段和完成前校验。当前AI仅有只读工具调度，后端支持预览事件不表示真实模型已经输出卡片。
+
 ```text
 id: 1
 event: start

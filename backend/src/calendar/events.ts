@@ -49,6 +49,10 @@ export class EventOperations{
  update(token:string,id:string,input:EventUpdate,key:string){
   const event=normalize(input.event);
   return this.access.write(token,'calendar.event.update',key,{id,...input,event},async(tx,user)=>{
+   return this.updateInTransaction(tx,user,id,{...input,event});
+  });
+ }
+ async updateInTransaction(tx:Tx,user:string,id:string,input:EventUpdate){const event=normalize(input.event);
    const row=await this.own(tx,user,id),before=eventData(row);this.version(row.version,input.version);
    if(!eventOccurs(before,input.occurrence_date))throw new ApiError(400,90001,'目标日期不是此系列实例');
    if(input.scope==='single'){
@@ -79,10 +83,14 @@ export class EventOperations{
    for(const x of exceptions){const date=addDays(x.occurrence_date,shift);await tx.personal_event_exceptions.update({where:{event_id_occurrence_date:{event_id:id,occurrence_date:new Date(x.occurrence_date+'T00:00:00Z')}},data:{event_id:newId,occurrence_date:new Date(date+'T00:00:00Z')}});}
    const until=await this.validate(tx,user,next,input.allow_conflict);
    await this.access.log(tx,user,'event',id,'future.split',row.version,row.version+1,undefined,{new_id:newId,from:input.occurrence_date});return this.view(next,until);
-  });
  }
+
  delete(token:string,id:string,input:{scope:'single'|'future'|'all';occurrence_date:string;version:number},key:string){
   return this.access.write(token,'calendar.event.delete',key,{id,...input},async(tx,user)=>{
+   return this.deleteInTransaction(tx,user,id,input);
+  });
+ }
+ async deleteInTransaction(tx:Tx,user:string,id:string,input:{scope:'single'|'future'|'all';occurrence_date:string;version:number}){
    const row=await this.own(tx,user,id),data=eventData(row);this.version(row.version,input.version);
    if(!eventOccurs(data,input.occurrence_date))throw new ApiError(400,90001,'目标日期不是此系列实例');
    const now=this.clock(),selected=eventAt(data,input.occurrence_date);
@@ -105,6 +113,5 @@ export class EventOperations{
    }
    await tx.personal_events.update({where:{id},data:{version:{increment:1},reminder_generation:{increment:1}}});
    await this.access.log(tx,user,'event',id,input.scope+'.delete',row.version,row.version+1,undefined,{occurrence_date:input.occurrence_date});return {changed:true};
-  });
  }
 }

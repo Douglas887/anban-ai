@@ -6,6 +6,9 @@ datasource db {
  url = env("DATABASE_URL")
 }
 model users {
+ profile_version Int @default(1)
+ tool_grants ai_tool_grants[]
+ tool_previews ai_tool_previews[]
  care_tasks care_tasks[]
  notifications notifications[]
  id String @id @db.VarChar(36)
@@ -679,6 +682,7 @@ model message_attachments {
  @@index([file_id])
 }
 model message_actions {
+ tool_preview ai_tool_previews?
  id String @id @db.VarChar(36)
  message_id String @db.VarChar(36)
  kind String @db.VarChar(32)
@@ -702,6 +706,7 @@ model conversation_summaries {
  @@unique([conversation_id,from_seq,to_seq])
 }
 model ai_generation_tasks {
+ tool_grants ai_tool_grants[]
  care_refs Json?
  id String @id @db.VarChar(36)
  conversation_id String @db.VarChar(36)
@@ -1073,4 +1078,64 @@ model notification_deliveries {
  push_device push_devices @relation(fields:[push_device_id],references:[id])
  @@unique([notification_id,push_device_id,attempt])
  @@index([push_device_id])
+}
+
+model ai_tool_grants {
+ id String @id @db.VarChar(36)
+ task_id String @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ attempt Int
+ tools Json
+ metrics Json
+ start_date String? @db.VarChar(10)
+ end_date String? @db.VarChar(10)
+ allow_details Boolean @default(false)
+ memory_ids Json
+ authorization_id String? @db.VarChar(36)
+ authorization_generation Int?
+ authorization_scopes_digest String? @db.Char(64)
+ scope_digest String @db.Char(64)
+ expires_at DateTime @db.DateTime(3)
+ revoked_at DateTime? @db.DateTime(3)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ task ai_generation_tasks @relation(fields:[task_id],references:[id])
+ user users @relation(fields:[user_id],references:[id])
+ calls ai_tool_calls[]
+ previews ai_tool_previews[]
+ @@unique([task_id,attempt])
+ @@index([user_id,revoked_at])
+}
+model ai_tool_calls {
+ id String @id @db.VarChar(36)
+ grant_id String @db.VarChar(36)
+ call_id String @db.VarChar(128)
+ tool_name String @db.VarChar(64)
+ input_digest String @db.Char(64)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ grant ai_tool_grants @relation(fields:[grant_id],references:[id])
+ preview ai_tool_previews?
+ @@unique([grant_id,call_id])
+}
+model ai_tool_previews {
+ id String @id @db.VarChar(36)
+ grant_id String @db.VarChar(36)
+ call_id String @unique @db.VarChar(36)
+ user_id String @db.VarChar(36)
+ operation String @db.VarChar(64)
+ arguments Json
+ input_digest String @db.Char(64)
+ changes Json
+ conflicts Json
+ target_snapshot Json
+ status String @default("pending") @db.VarChar(20)
+ expires_at DateTime @db.DateTime(3)
+ action_id String? @unique @db.VarChar(36)
+ action_version Int?
+ created_at DateTime @default(now()) @db.DateTime(3)
+ executed_at DateTime? @db.DateTime(3)
+ grant ai_tool_grants @relation(fields:[grant_id],references:[id])
+ call ai_tool_calls @relation(fields:[call_id],references:[id])
+ user users @relation(fields:[user_id],references:[id])
+ action message_actions? @relation(fields:[action_id],references:[id])
+ @@index([user_id,status,expires_at])
 }

@@ -1,0 +1,144 @@
+import {expect, it} from 'vitest';
+import {jwtVerify} from 'jose';
+import {AiChatProvider} from '../src/ai/chat';
+import {readAiConfig} from '../src/ai/config';
+import {TaskScope} from '../src/tools/auth';
+
+const config = readAiConfig({
+  AI_SERVICE_ENABLED: 'true', AI_SERVICE_URL: 'http://127.0.0.1:1234',
+  AI_ALLOW_LOOPBACK_HTTP: 'true', AI_SERVICE_SECRET: 'service-'.repeat(8),
+  AI_TASK_SECRET: 'task-'.repeat(8),
+})!;
+const context = {
+  task_id: 'task', attempt: 1, now: new Date().toISOString(), timezone: 'Asia/Shanghai',
+  history: [], input: {role: 'user' as const, text: '你好'},
+};
+const scope: TaskScope = {
+  tools: ['get_user_profile'], metrics: [], memory_ids: [], allow_details: false,
+  start_date: '2026-12-01', end_date: '2026-12-31',
+};
+type Frame = [string, unknown];
+const text: Frame = ['block', {block_id: 't', type: 'text', data: {text: '你好'}}];
+const start: Frame = ['start', {generation_id: 'task'}];
+const done: Frame = ['done', {generation_id: 'task'}];
+function fixture(frames: Frame[], options: {scope?: TaskScope; calling?: boolean; blocks?: string[]} = {}) {
+  let post: RequestInit | undefined;
+  const provider = new AiChatProvider(config, async () => ({
+    sub: 'internal-user', task_id: 'task', grant_version: 1,
+    expires_at: Date.now() + 60000, ...(options.scope ? {scope: options.scope} : {}),
+  }), async (url, init) => {
+    const path = String(url);
+    if (path.endsWith('/chat')) {
+      post = init;
+      return new Response(frames.map(([event, data], i) =>
+        `id: ${i + 1}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''),
+      {headers: {'Content-Type': 'text/event-stream'}});
+    }
+    return Response.json({code: 0, message: 'success', request_id: 'test', data:
+      path.endsWith('/health') ? {status: 'ready'} : path.endsWith('/version') ?
+        {protocol_version: '1.0', service_version: 'test'} : {
+          protocol_version: '1.0', capabilities: {text_chat: true, streaming: true, tool_calling: options.calling ?? true},
+          max_images: 0, max_context_tokens: 32768, block_types: options.blocks ?? ['text'],
+        }});
+  });
+  async function collect(value = context) {
+    const result: unknown[] = [];
+    for await (const event of provider.generate(value, new AbortController().signal)) result.push(event);
+    return result;
+  }
+  return {collect, request: () => post!};
+}
+
+it('signs exactly the persistent task scope and negotiates context without caller-selected permissions', async () => {
+  const f = fixture([start, text, done], {scope});
+  await f.collect({...context, tools: ['get_health_trends']} as typeof context);
+  const body = JSON.parse(f.request().body as string);
+  expect(body.context.tools).toEqual(['get_user_profile']);
+  const token = new Headers(f.request().headers).get('X-Task-Grant')!;
+  const {payload} = await jwtVerify(token, new TextEncoder().encode(config.taskSecret));
+  expect(payload).toMatchObject({...scope, sub: 'internal-user', task_id: 'task', grant_version: 1});
+  expect(JSON.stringify(body)).not.toContain(token);
+  expect(JSON.stringify(body)).not.toContain('internal-user');
+});
+
+it('keeps tools empty without a persistent grant despite caller context fields', async () => {
+  const f = fixture([start, text, done]);
+  await f.collect({...context, tools: ['get_user_profile']} as typeof context);
+  expect(JSON.parse(f.request().body as string).context.tools).toEqual([]);
+});
+
+it('uses the capability intersection without mutating the persisted token scope', async () => {
+  const f = fixture([start, text, done], {scope, calling: false});
+  await f.collect();
+  expect(JSON.parse(f.request().body as string).context.tools).toEqual([]);
+  const {payload} = await jwtVerify(new Headers(f.request().headers).get('X-Task-Grant')!, new TextEncoder().encode(config.taskSecret));
+  expect(payload.tools).toEqual(scope.tools);
+});
+
+it('maps paired, allowed tool progress without arguments or credentials', async () => {
+  const f = fixture([start,
+    ['tool_start', {call_id: 'call', tool_name: 'get_user_profile'}],
+    ['tool_end', {call_id: 'call', tool_name: 'get_user_profile', ok: true}], text, done], {scope});
+  expect(await f.collect()).toEqual([
+    {type: 'tool_start', call_id: 'call', tool_name: 'get_user_profile'},
+    {type: 'tool_end', call_id: 'call', tool_name: 'get_user_profile', ok: true},
+    {type: 'block', block_id: 't', block_type: 'text', data: {text: '你好'}}, {type: 'done'},
+  ]);
+});
+
+it.each<Frame[]>([
+  [['tool_start', {call_id: 'c', tool_name: 'get_health_overview'}]],
+  [['tool_end', {call_id: 'c', tool_name: 'get_user_profile', ok: true}]],
+  [['tool_start', {call_id: 'c', tool_name: 'get_user_profile'}], ['tool_start', {call_id: 'c', tool_name: 'get_user_profile'}]],
+  [['tool_start', {call_id: 'c', tool_name: 'get_user_profile', arguments: {token: 'hidden'}}]],
+  [['tool_start', {call_id: 'c', tool_name: 'get_user_profile'}], ['tool_end', {call_id: 'other', tool_name: 'get_user_profile', ok: false}]],
+  [['tool_start', {call_id: 'c', tool_name: 'get_user_profile'}], ['tool_end', {call_id: 'c', tool_name: 'get_user_profile', ok: false}], ['tool_end', {call_id: 'c', tool_name: 'get_user_profile', ok: false}]],
+  [['tool_start', {call_id: 'c', tool_name: 'get_user_profile'}]],
+])('rejects unauthorized, unmatched, repeated or unfinished progress (%j)', async (...events) => {
+  await expect(fixture([start, ...events, text, done], {scope}).collect()).rejects.toMatchObject({code: 20003});
+});
+
+it('caps unique progress calls independently of the SSE event limit', async () => {
+  const progress: Frame[] = Array.from({length: 101}, (_, i): Frame[] => [
+    ['tool_start', {call_id: 'c' + i, tool_name: 'get_user_profile'}],
+    ['tool_end', {call_id: 'c' + i, tool_name: 'get_user_profile', ok: true}],
+  ]).flat();
+  await expect(fixture([start, ...progress.slice(0, 200), text, done], {scope}).collect()).resolves.toHaveLength(202);
+  await expect(fixture([start, ...progress, text, done], {scope}).collect()).rejects.toMatchObject({code: 20003});
+});
+
+it('forwards only preview references for advertised allowed cards, leaving fields and actions to SQL validation', async () => {
+  const f = fixture([start, ['block', {block_id: 'p', type: 'profile_card', data: {
+    operation: 'preview_profile_update', preview_id: 'a0c8a7d0-bc20-4b81-9f9a-45e0a654bcdc', fields: {nickname: 'model override'},
+  }}], done], {scope: {...scope, tools: ['preview_profile_update']}, blocks: ['text', 'profile_card']});
+  expect(await f.collect()).toEqual([
+    {type: 'block', block_id: 'p', block_type: 'profile_card', data: {
+      operation: 'preview_profile_update', preview_id: 'a0c8a7d0-bc20-4b81-9f9a-45e0a654bcdc', fields: {},
+    }}, {type: 'done'},
+  ]);
+});
+
+it('rejects unadvertised or unauthorized preview cards', async () => {
+  const card: Frame = ['block', {block_id: 'p', type: 'profile_card', data: {
+    operation: 'preview_profile_update', preview_id: 'a0c8a7d0-bc20-4b81-9f9a-45e0a654bcdc', fields: {},
+  }}];
+  for (const options of [{scope: {...scope, tools: ['preview_profile_update']}}, {scope, blocks: ['text', 'profile_card']}]) {
+    await expect(fixture([start, card, done], options).collect()).rejects.toMatchObject({code: 20003});
+  }
+});
+
+it('rejects mismatched preview types and model-supplied action credentials', async () => {
+  const data = {operation: 'preview_profile_update', preview_id: 'preview-reference', fields: {}};
+  const options = {scope: {...scope, tools: ['preview_profile_update']}, blocks: ['text', 'memory_card', 'profile_card']};
+  for (const value of [
+    {block_id: 'p', type: 'memory_card', data},
+    {block_id: 'p', type: 'profile_card', data, action_id: 'forged', action_version: 1},
+  ]) await expect(fixture([start, ['block', value], done], options).collect()).rejects.toMatchObject({code: 20003});
+});
+
+it('strips unsupported advertised card data before the backend safe fallback', async () => {
+  const f = fixture([start, ['block', {block_id: 'a', type: 'activity_card', data: {recommendation_id: 'forged'}}], done], {
+    scope, blocks: ['text', 'activity_card'],
+  });
+  expect(await f.collect()).toEqual([{type: 'block', block_id: 'a', block_type: 'activity_card', data: {}}, {type: 'done'}]);
+});

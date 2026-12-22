@@ -2,7 +2,20 @@
 
 [数据字典](database-dictionary.md)列出字段和约束。[总体设计](database-design.md)解释状态转换、删除和并发规则。顶部分别标明当前物理关系，后续分域图保留原候选设计。
 
-API01–10基础已建71张物理表，精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构；后续分域图保留66张业务候选关系。额外的批次、清理任务、导入文件引用、日程变更记录和生成流事件共五表用于恢复及一致性；生产关怀触发源、推送渠道、真实华为、识别器、生产AI与COS仍未接入。
+API01–10基础71张表，API12第十一迁移追加三张工具支撑表，当前共74张物理表；精确键和字段见[Prisma模型](../backend/prisma/schema.prisma)。以下新增图表示当前结构，后续分域图保留66张业务候选关系。八张额外支撑表用于恢复、一致性及受控预览；均只在随机隔离库验证。生产关怀触发源、推送渠道、真实华为、识别器、生产AI与COS仍未接入。
+
+当前API12物理关系如下。grant按task/attempt唯一，call按grant/外部call_id唯一；preview.call_id引用调用记录UUID，一个调用最多一份预览，action_id可空且唯一。message_actions.preview_id是服务端双向核对的引用，不另设循环数据库外键。
+
+```mermaid
+erDiagram
+    users ||--o{ ai_tool_grants : user_id
+    ai_generation_tasks ||--o{ ai_tool_grants : task_id
+    ai_tool_grants ||--o{ ai_tool_calls : grant_id
+    ai_tool_grants ||--o{ ai_tool_previews : grant_id
+    ai_tool_calls ||--o| ai_tool_previews : call_id
+    users ||--o{ ai_tool_previews : user_id
+    message_actions o|--o| ai_tool_previews : action_id
+```
 
 ```mermaid
 erDiagram

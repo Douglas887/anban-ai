@@ -88,7 +88,7 @@ export class CareService {
         return { proof, context: { task_id: task.id, now: now.toISOString(), timezone: s.timezone, tools: [], source, memories: memory.memories, feedback: feedback.records } };
     }
     // Read-only proof check: safe to call from Memory.sourceValid without recursively sweeping memory.
-    async verifyDelivery(tx: Tx, user: string, id: string) {
+    async verifyDelivery(tx: Tx, user: string, id: string, receipt?:{memory_version?:number;care_settings_digest?:string;schedule_count?:number}) {
         const task = await tx.care_tasks.findFirst({ where: { id, user_id: user, status: 'delivered' } });
         if (!task?.proof)
             return false;
@@ -98,7 +98,8 @@ export class CareService {
             if (actor.id !== user)
                 return false;
             const now = this.clock(), settings = await tx.user_settings.findUnique({ where: { user_id: user } }), rule = await tx.care_rules.findUniqueOrThrow({ where: { id: task.rule_id } }), u = await tx.users.findUniqueOrThrow({ where: { id: user } });
-            if (!settings || !rule.enabled || settings.care_version !== task.care_version || +task.expires_at <= +now || proof.memory_until && +new Date(proof.memory_until) <= +now || careGate({ ...settings, daily_limit: 2147483647, min_gap_min: 0 }, rule.code, now, 0, null))
+            const ownSettings=!!receipt?.care_settings_digest&&!!settings&&hash(settings)===receipt.care_settings_digest;
+            if (!settings || !rule.enabled || !ownSettings&&settings.care_version !== task.care_version || +task.expires_at <= +now || proof.memory_until && +new Date(proof.memory_until) <= +now || !ownSettings&&careGate({ ...settings, daily_limit: 2147483647, min_gap_min: 0 }, rule.code, now, 0, null))
                 return false;
             const source = await this.resolve(tx, user, task.source);
             if (!source)
@@ -108,18 +109,18 @@ export class CareService {
             const main = await tx.conversations.findUnique({ where: { main_owner_id: user } });
             if (main?.deleted_at)
                 return false;
-            const current = { settings: hash(settings), rule: hash(rule), source: hash(source), memory_version: u.memory_version, memory_until: proof.memory_until, feedback_version: u.feedback_version, feedback_enabled: settings.feedback_use, schedule: await tx.schedule_change_logs.count({ where: { user_id: user } }), main: main ? { id: main.id, epoch: main.content_epoch } : null };
+            const current = { settings: ownSettings?proof.settings:hash(settings), rule: hash(rule), source: hash(source), memory_version: receipt?.memory_version===u.memory_version?proof.memory_version:u.memory_version, memory_until: proof.memory_until, feedback_version: u.feedback_version, feedback_enabled: settings.feedback_use, schedule: receipt?.schedule_count===await tx.schedule_change_logs.count({where:{user_id:user}})?proof.schedule:await tx.schedule_change_logs.count({where:{user_id:user}}), main: main ? { id: main.id, epoch: main.content_epoch } : null };
             return canonical(current) === canonical(proof);
         }
         catch {
             return false;
         }
     }
-    async verifyRefs(tx: Tx, user: string, refs: unknown) {
+    async verifyRefs(tx: Tx, user: string, refs: unknown,receipt?:{memory_version?:number;care_settings_digest?:string;schedule_count?:number}) {
         if (!Array.isArray(refs) || refs.length > 30 || refs.some(x => typeof x !== 'string' || x.length > 36))
             return false;
         for (const id of refs)
-            if (!await this.verifyDelivery(tx, user, id))
+            if (!await this.verifyDelivery(tx, user, id,receipt))
                 return false;
         return true;
     }

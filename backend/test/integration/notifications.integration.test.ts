@@ -55,7 +55,7 @@ it('queued chat includes valid care and rejects late fragments after care contex
     const ready = new Promise<void>(r => entered = r), chat = new (ChatService as any)(infra.db, auth, infra.redis, { async *generate(ctx: any) { context = ctx; entered(); await new Promise<void>(r => release = r); yield { type: 'delta', block_id: 'b', text: 'late care response' }; yield { type: 'done' }; } }, () => new Date(), undefined, c.memory, c.feedback, c);
     try {
         const g: any = await chat.post(t, m.conversation_id, { text: 'What does this mean?', mode: 'queue' }, randomUUID());
-        await ready;
+        await Promise.race([ready,(async()=>{for(let i=0;i<200;i++){const task=await infra.db.ai_generation_tasks.findUniqueOrThrow({where:{id:g.id}});if(["completed","failed","cancelled"].includes(task.state)){const job=await chat.runner.queue.getJob(g.id);throw new Error("Care chat never entered provider: "+JSON.stringify({state:task.state,error_code:task.error_code,job_state:await job?.getState(),reason:job?.failedReason,paused:await chat.runner.queue.isPaused()}));}await new Promise(r=>setTimeout(r,25));}throw new Error("Care chat provider not reached: paused="+await chat.runner.queue.isPaused());})()]);
         expect(context.history.some((x: any) => x.text === 'care for immediate followup')).toBe(true);
         await s.patch(t, { enabled: false }, randomUUID());
         release();

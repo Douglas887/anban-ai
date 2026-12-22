@@ -6,6 +6,15 @@
 
 API01–10基础共71张物理表。API03两张任务支撑表、API05两张引用/历史表、API06生成流事件，共五张支撑表不计入原66张业务候选。第十迁移补D10六表及来源/版本/租约字段，前九迁移不改；物理建表不表示所有候选字段与生产源已接通。生产关怀触发、推送渠道、真实华为、截图识别和生产模型尚未安装。实体沿用UUID，目录可用稳定字符串，roles整数，资料/设置以user_id为主键。
 
+API12第十一迁移追加三张工具支撑表，Prisma实施模型合计74张，原66业务候选不变。范围、调用与预览记录仅随随机测试库迁移验证，项目实际库尚未部署；七种预览复用App确认，业务、卡片终态和幂等同事务；范围与验证见[实施计划](superpowers/plans/2026-12-21-api12-controlled-tools.md)。
+
+| API12实施表/字段 | 约束与用途 |
+| --- | --- |
+| users.profile_version | 默认1的内部单调版本；本人资料、兴趣和目标写入同事务递增，防止旧预览在值改回后恢复有效；App响应不增加字段 |
+| ai_tool_grants | UUID，task_id/user_id真实外键，task_id/attempt唯一；工具、指标、记忆ID与日期/明细范围不可原地扩大；记录授权id/代次及scopes摘要、截止与撤回时间，不保存JWT |
+| ai_tool_calls | UUID，grant_id外键及grant_id/call_id唯一，外部call_id最长128；只保存工具名、输入摘要和时间，不保存查询结果或原参数；同内容重试仍重验权限、重读数据 |
+| ai_tool_previews | UUID，grant及用户外键，call_id实际引用ai_tool_calls.id并唯一；冻结规范参数、差异、冲突、目标快照与期限；可空唯一action_id引用message_actions，反向preview_id需业务层核验一致；未确认副本失效后清理正文 |
+
 | 候选字段或约束 | 当前实施 |
 | --- | --- |
 | user_profiles.avatar_id | avatar_file_id，引用共享files元数据，核对本人及ready/有效期/用途 |
@@ -70,7 +79,7 @@ API06第六迁移增加八表并扩展files。候选D06的BIGINT及通用字段�
 | conversations | UUID；user_id及可空唯一main_owner_id外键；main占位=本人，topic为空；version、content_epoch、next_seq与软删除 |
 | messages | UUID、会话/父消息/任务外键；conversation_id/seq、request_key、parent_message_id/version_no、generation_task_id唯一；selected_parent_id可空唯一，同事务先解除旧选择；body为MEDIUMTEXT，blocks JSON，可清除正文并软删除 |
 | message_attachments | message_id/file_id联合主键，message_id/position唯一，两端真实外键；展示和生成均按position排序 |
-| message_actions | UUID，message_id外键，action_key唯一；payload/status/version/preview_id/有效期；本轮无生产预览执行器，确认503，拒绝清payload |
+| message_actions | UUID，message_id外键，action_key唯一；payload/status/version/preview_id/有效期；API12显式装配后绑定真实preview，确认同事务执行；未安装返回503，拒绝清payload |
 | conversation_summaries | UUID，会话外键及会话/seq窗口唯一；表已建，自动摘要尚未接模型；源编辑/删除、选择变化时清失效摘要 |
 | ai_generation_tasks | UUID，会话及输入消息外键；输入version、content_epoch、发起session/auth_version、state、attempt、lease_until、finished_at/error_code、last_event_id；助手消息反向唯一关联 |
 | generation_events | task_id/seq联合主键及任务外键；kind/payload/expires_at，任务内递增且与消息/终态同事务，24小时后清；上游2000事件、载荷1MiB，SSE按序恢复 |
@@ -694,7 +703,7 @@ API06第六迁移增加八表并扩展files。候选D06的BIGINT及通用字段�
 | users记忆守卫 | memory_version使旧生成快照失效；memory_forget_before阻止旧问题或其后来重生成回答再次自动提议被遗忘内容 |
 | ai_generation_tasks记忆守卫 | 保存读取时记忆版本及最近有效期，片段提交前复核；不把候选或已到期记忆传给模型 |
 
-本人行锁串行修改、候选决定、目标版本变化和幂等结果。删除/到期同时使相关候选、摘要及幂等正文副本失效；确认记忆与原聊天独立，删除原会话只使未确认来源失效，不撤回本人独立保存的记忆。API09追加反馈来源守卫；真实AI提取、API12预览与外部索引仍未接入。
+本人行锁串行修改、候选决定、目标版本变化和幂等结果。删除/到期同时使相关候选、摘要及幂等正文副本失效；确认记忆与原聊天独立，删除原会话只使未确认来源失效，不撤回本人独立保存的记忆。API09追加反馈来源守卫；真实AI提取与外部索引仍未接入；API12支持本人确认预览。
 
 ### memory_candidates · 记忆提案
 
@@ -888,7 +897,7 @@ API06第六迁移增加八表并扩展files。候选D06的BIGINT及通用字段�
 | memory_candidates反馈来源 | 聊天或反馈二选一，不伪造聊天消息；只对当前有效授权的preference分析提出候选，候选终止清正文，确认后才成为独立记忆 |
 | 用户/任务反馈守卫 | 反馈版本与授权快照、遗忘历史截止阻止旧生成结果恢复；只提供近期有效授权反馈，原UI聊天历史独立保存 |
 
-反馈正文、标签、分析、候选失效和幂等结果同本人事务；模型调用在事务外，提交前再次验证会话/双重授权/版本。确定性模板筛选不猜测反馈语义。反馈变更使尚未接受的派生推荐失效，不回退已接受行动或本人独立确认记忆。真实分析器、追问投递和API12工具仍未接入。
+反馈正文、标签、分析、候选失效和幂等结果同本人事务；模型调用在事务外，提交前再次验证会话/双重授权/版本。确定性模板筛选不猜测反馈语义。反馈变更使尚未接受的派生推荐失效，不回退已接受行动或本人独立确认记忆。真实分析器与追问投递未接入；API12的T14按双重授权读取，真实模型使用效果未验收。
 
 ### user_feedback · 行动评价
 

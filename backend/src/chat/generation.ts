@@ -57,10 +57,49 @@ export class GenerationRunner{
    }).catch(error=>{heartbeatError=error;controller.abort();}).finally(()=>checking=false);},1000);heartbeat.unref();
    if(!this.provider)throw new ApiError(503,20001,'AI服务尚未接入');
    if(claim.fileIds.length){if(!this.provider.images||!this.chat.imageAccess)throw new ApiError(503,20001,'图片理解能力尚未接入');Object.assign(claim.context,{images:await Promise.all(claim.fileIds.map(id=>this.chat.imageAccess!(claim.actor,id)))});}
-   const iterator=this.provider.generate(claim.context,controller.signal)[Symbol.asyncIterator](),output=emptyOutput(),deadline=Date.now()+120000;let done=false;
+   const iterator=this.provider.generate(claim.context,controller.signal)[Symbol.asyncIterator](),output=emptyOutput(),deadline=Date.now()+120000;let done=false;const toolCalls=new Map<string,{name:string;ended:boolean}>();
    while(!done){
     const next=await this.next(iterator,controller.signal,deadline);if(next.done)throw new ApiError(502,20002,'生成流提前结束');
-    const event=applyEvent(output,next.value);if(event.event==='done'){if(!output.blocks.length)throw new ApiError(422,20003,'生成未返回有效内容');await this.chat.access.user(user,async tx=>{
+    const raw = next.value as any;
+    const event = await this.chat.access.user(user, async (tx) => {
+        const task = await this.chat.rawTask(tx, user, id);
+        if (task.state !== 'running' || task.attempt !== attempt)
+            throw new ApiError(409, 20002, '生成已终止');
+        await this.chat.verifyTask(tx, user, task);
+        if (raw?.type === 'tool_start' || raw?.type === 'tool_end') {
+            const g = await tx.ai_tool_grants.findUnique({ where: { task_id_attempt: { task_id: id, attempt } } });
+            if (!g || g.revoked_at || !Array.isArray(g.tools) || !g.tools.includes(raw.tool_name) || typeof raw.call_id !== 'string' || !raw.call_id.length || raw.call_id.length > 128 || Object.keys(raw).some(k => !['type', 'call_id', 'tool_name', 'ok'].includes(k)))
+                throw new ApiError(422, 20003, '无效工具进度');
+            const seen = toolCalls.get(raw.call_id);
+            if (raw.type === 'tool_start') {
+                if (seen || toolCalls.size >= 100)
+                    throw new ApiError(422, 20003, '重复工具进度');
+                toolCalls.set(raw.call_id, { name: raw.tool_name, ended: false });
+            }
+            else {
+                if (!seen || seen.ended || seen.name !== raw.tool_name || typeof raw.ok !== 'boolean')
+                    throw new ApiError(422, 20003, '未配对工具进度');
+                seen.ended = true;
+                if (raw.ok && !await tx.ai_tool_calls.findFirst({ where: { grant_id: g.id, call_id: raw.call_id, tool_name: raw.tool_name } }))
+                    throw new ApiError(422, 20003, '工具调用未完成');
+            }
+            if (output.count >= 2000)
+                throw new ApiError(422, 20003, '事件超限');
+            const payload = { call_id: raw.call_id, tool_name: raw.tool_name, ...(raw.type === 'tool_end' ? { ok: raw.ok === true } : {}) };
+            const bytes = Buffer.byteLength(JSON.stringify(payload));
+            if (output.wireBytes + bytes > 1048576)
+                throw new ApiError(422, 20003, '事件超限');
+            output.count++;
+            output.wireBytes += bytes;
+            await this.chat.emit(tx, id, raw.type, payload);
+            return { event: 'progress', payload };
+        }
+        const bound = await this.chat.toolCards?.bind(tx, user, task, raw);
+        return applyEvent(output, raw, bound?.type === 'trusted_card' ? bound.block : undefined);
+    });
+    if (event.event === 'progress')
+        continue;
+    if(event.event==='done'){if([...toolCalls.values()].some(c=>!c.ended))throw new ApiError(422,20003,'工具调用未结束');if(!output.blocks.length)throw new ApiError(422,20003,'生成未返回有效内容');await this.chat.access.user(user,async tx=>{
      const task=await this.chat.rawTask(tx,user,id);if(task.state!=='running'||task.attempt!==attempt)return;await this.chat.verifyTask(tx,user,task);await this.chat.finish(tx,user,id,'completed',undefined,output.blocks);
     });done=true;}
     else await this.chat.access.user(user,async tx=>{
