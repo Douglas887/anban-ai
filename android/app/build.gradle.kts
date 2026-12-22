@@ -6,7 +6,7 @@ plugins {
 
 android {
     defaultConfig {
-        applicationId = "com.anban.app"
+        applicationId = "com.anban.health"
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
