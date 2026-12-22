@@ -23,6 +23,16 @@ class Repository(
     suspend fun get(op: Op, id: String = "", query: Map<String, String> = emptyMap()) =
         api.call(CallSpec(op, id, query = query))
 
+    // The two profile selection endpoints return a list, unlike object-valued writes.
+    suspend fun saveTags(interest: Boolean, ids: Collection<String>, custom: Collection<String>) {
+        api.call(
+            CallSpec(
+                if (interest) putUsersMeInterests else putUsersMeGoals,
+                body = obj("preset_ids" to ids, "custom" to custom),
+            )
+        )
+    }
+
     suspend fun send(
         op: Op,
         id: String = "",
