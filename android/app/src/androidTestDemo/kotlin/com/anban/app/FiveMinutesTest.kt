@@ -3,6 +3,9 @@ package com.anban.app
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
+import com.anban.model.*
+import com.anban.network.Op.getCareSettings
+import com.anban.network.Op.patchCareSettings
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
@@ -25,6 +28,71 @@ class FiveMinutesTest {
         ui.onNode(isToggleable()).performClick()
         tap("注册并进入")
         tap("跳过，直接对话")
+    }
+
+    private fun previewCare() {
+        enterDemo()
+        ui.waitUntil(10000) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(hasSetTextAction()).performTextInput("调整关怀设置")
+        ui.onNodeWithContentDescription("发送").performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithText("确认变更").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("_preview", substring = true).assertDoesNotExist()
+    }
+
+    private fun care(): Obj {
+        val repo = ui.runOnIdle { ViewModelProvider(ui.activity)[AppModel::class.java].repo }
+        return runBlocking { repo.get(getCareSettings).obj() }
+    }
+
+    @Test
+    fun previewConfirmationAndShortcuts() {
+        previewCare()
+        tap("免打扰开始")
+        ui.onNodeWithText("免打扰结束").assertIsOff()
+        tap("每日上限")
+        ui.onNodeWithText("确认变更").assertIsNotEnabled()
+        tap("免打扰结束")
+        ui.onNodeWithText("免打扰开始").assertIsOn()
+        tap("确认变更")
+        ui.onNodeWithText("确认").performClick()
+        ui.waitUntil(10000) { care().str("quiet_start") == "22:00" }
+        check(care().str("quiet_end") == "07:00" && care().num("daily_limit") == 2)
+        tap("查看课表")
+        ui.onNodeWithText("课程表").assertIsSelected()
+        ui.onNodeWithContentDescription("返回").performClick()
+        tap("编辑个人资料")
+        ui.waitUntil(10000) { ui.onAllNodesWithText("保存资料").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("关闭编辑").performClick()
+        ui.onNodeWithContentDescription("返回").performClick()
+        tap("查看健康状态")
+        ui.onNodeWithText("我的状态").assertExists()
+        ui.onNodeWithText("陪伴").performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("已确认").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("确认变更").assertDoesNotExist()
+    }
+
+    @Test
+    fun stalePreviewDoesNotOverwriteNewerSettings() {
+        previewCare()
+        val repo = ui.runOnIdle { ViewModelProvider(ui.activity)[AppModel::class.java].repo }
+        runBlocking { repo.send(patchCareSettings, body = obj("daily_limit" to 3)) }
+        tap("确认变更")
+        ui.onNodeWithText("确认").performClick()
+        ui.waitUntil(10000) {
+            ui.onAllNodesWithText("预览已失效，请重新发起").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("确认变更").assertDoesNotExist()
+        check(care().num("daily_limit") == 3)
+    }
+
+    @Test
+    fun rejectedPreviewDoesNotChangeCare() {
+        previewCare()
+        val before = care()
+        tap("拒绝")
+        ui.waitUntil(10000) { ui.onAllNodesWithText("已拒绝").fetchSemanticsNodes().isNotEmpty() }
+        check(before == care())
+        ui.onNodeWithText("确认变更").assertDoesNotExist()
     }
 
     @Test

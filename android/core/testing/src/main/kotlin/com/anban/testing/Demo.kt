@@ -107,6 +107,67 @@ class Demo : Gateway {
         )
 
     private val suggestions = mutableMapOf<String, Obj>()
+    private val decided = mutableSetOf<String>()
+
+    private fun carePreview(): Obj {
+        fun change(name: String, after: Any) = obj("before" to care[name], "after" to after)
+        val fields =
+            obj(
+                "daily_limit" to change("daily_limit", 1),
+                "quiet_start" to change("quiet_start", "22:00"),
+                "quiet_end" to change("quiet_end", "07:00"),
+                "_preview" to
+                    obj(
+                        "conflicts" to emptyList<Obj>(),
+                        "expires_at" to now().plusMinutes(5).toString(),
+                    ),
+            )
+        return obj(
+            "type" to "profile_card",
+            "block_id" to "care",
+            "action_id" to id(),
+            "action_version" to 1,
+            "data" to
+                obj(
+                    "operation" to "preview_care_settings",
+                    "preview_id" to id(),
+                    "fields" to fields,
+                ),
+        )
+    }
+
+    private fun decideCare(s: CallSpec): Obj {
+        val body = s.body ?: throw ApiError(15001)
+        val block =
+            messages.values
+                .flatten()
+                .filter { it.flag("is_selected") && it.str("status") == "completed" }
+                .flatMap { it.list("blocks") }
+                .firstOrNull { it.str("action_id") == s.id } ?: throw ApiError(15001)
+        val fields = block.child("data").child("fields")
+        if (
+            s.id in decided ||
+                body.num("version") != block.num("action_version") ||
+                !now().isBefore(OffsetDateTime.parse(fields.child("_preview").str("expires_at")))
+        )
+            throw ApiError(15001)
+        if ((fields.keys - "_preview").any { fields.child(it)["before"] != (care[it] ?: JsonNull) })
+            throw ApiError(15001)
+        if (s.op == postMessageActionsIdConfirm) {
+            val keys =
+                body["selected_fields"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+            if (
+                keys.isEmpty() ||
+                    keys.any { it !in fields || it == "_preview" } ||
+                    ("quiet_start" in keys) != ("quiet_end" in keys)
+            )
+                throw ApiError(90001)
+            care = Obj(care + keys.associateWith { fields.child(it).getValue("after") })
+            careConfigured = true
+        }
+        decided.add(s.id)
+        return obj("changed" to true)
+    }
 
     private fun generation(room: String): Obj {
         val prompt =
@@ -131,8 +192,10 @@ class Demo : Gateway {
                 it.str("valid_until").isEmpty() ||
                     OffsetDateTime.parse(it.str("valid_until")) > now()
             }
+        val preview = "关怀设置" in prompt
         val text =
-            if (memory == null) "可以试试「${activity.str("title")}」，给自己留几分钟。"
+            if (preview) "可以减少每天的关怀次数，夜间暂停打扰。确认前不会修改设置。"
+            else if (memory == null) "可以试试「${activity.str("title")}」，给自己留几分钟。"
             else "你确认过「${memory.str("content")}」。今天可以试试这件小事。"
         val timeline = mutableListOf<Event>()
         fun add(type: String, data: Obj) {
@@ -140,15 +203,27 @@ class Demo : Gateway {
         }
         add("start", obj("generation_id" to task))
         text.chunked(4).forEach { add("delta", obj("block_id" to "txt", "text" to it)) }
-        add(
-            "block",
-            obj(
-                "type" to "activity_card",
-                "block_id" to "card",
-                "recommendation_id" to recId,
-                "data" to activity,
-            ),
-        )
+        if (preview) {
+            add("block", carePreview())
+            add(
+                "block",
+                obj(
+                    "type" to "suggested_actions",
+                    "block_id" to "shortcuts",
+                    "data" to
+                        obj("actions" to listOf("view_timetable", "view_health", "edit_profile")),
+                ),
+            )
+        } else
+            add(
+                "block",
+                obj(
+                    "type" to "activity_card",
+                    "block_id" to "card",
+                    "recommendation_id" to recId,
+                    "data" to activity,
+                ),
+            )
         add("done", obj("generation_id" to task, "message_id" to answer))
         events[task] = timeline
         rooms[task] = room
@@ -175,6 +250,7 @@ class Demo : Gateway {
                     obj(
                         "id" to e.data.str("message_id"),
                         "sender" to "assistant",
+                        "is_selected" to true,
                         "status" to "completed",
                         "blocks" to blocks,
                         "version" to 1,
@@ -201,6 +277,7 @@ class Demo : Gateway {
         images.clear()
         used.clear()
         suggestions.clear()
+        decided.clear()
         sampleIndex = 0
         cancelled.clear()
         purposes.clear()
@@ -277,6 +354,8 @@ class Demo : Gateway {
             getUsersMeSettings -> settings
             patchUsersMeSettings -> Obj(settings + b).also { settings = it }
             getCareSettings -> care
+            postMessageActionsIdConfirm,
+            postMessageActionsIdReject -> decideCare(s)
             patchCareSettings ->
                 Obj((care + b).filterValues { it != JsonNull }).also {
                     care = it
@@ -522,7 +601,7 @@ class Demo : Gateway {
                     }
                 )
             postFilesPrepare -> obj("file_id" to id().also { purposes[it] = b.str("purpose") })
-            getFilesId -> obj("purpose" to purposes[s.id])
+            getFilesId -> obj("id" to s.id, "status" to "ready", "purpose" to purposes[s.id])
             deleteFilesId -> {
                 images.remove(s.id)
                 purposes.remove(s.id)

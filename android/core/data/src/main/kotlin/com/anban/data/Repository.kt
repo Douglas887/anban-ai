@@ -42,13 +42,15 @@ class Repository(
 
     suspend fun photo(uri: Uri, purpose: String): String =
         withContext(Dispatchers.IO) {
-            val config = get(getFilesConfig).rows().first { it.str("purpose") == purpose }
+            val config =
+                get(getFilesConfig).rows().firstOrNull { it.str("purpose") == purpose }
+                    ?: throw ApiError(15004)
             val resolver = context.contentResolver
             val mime = resolver.getType(uri) ?: throw ApiError(15004)
             if (config["mime_types"]?.jsonArray?.contains(JsonPrimitive(mime)) != true)
                 throw ApiError(15004)
             val bytes =
-                resolver.openInputStream(uri)!!.use { input ->
+                (resolver.openInputStream(uri) ?: throw ApiError(15004)).use { input ->
                     val out = ByteArrayOutputStream()
                     val chunk = ByteArray(8192)
                     while (true) {
@@ -59,24 +61,7 @@ class Repository(
                     }
                     out.toByteArray()
                 }
-            val target =
-                send(
-                    postFilesPrepare,
-                    body =
-                        obj(
-                            "purpose" to purpose,
-                            "mime" to mime,
-                            "size_bytes" to bytes.size,
-                            "keep_original" to false,
-                        ),
-                )
-            api.upload(target, bytes, mime)
-            val file = send(postFilesComplete, body = obj("file_id" to target.str("file_id")))
-            check(
-                file.str("status") == "ready" &&
-                    get(getFilesId, file.id).obj().str("purpose") == purpose
-            )
-            file.id
+            api.uploadImage(purpose, bytes, mime)
         }
 
     suspend fun follow(task: Pending, show: (Answer) -> Unit) {

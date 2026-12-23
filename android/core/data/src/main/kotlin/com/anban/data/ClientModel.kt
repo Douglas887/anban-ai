@@ -36,6 +36,8 @@ open class ClientModel(val repo: Repository) : ViewModel() {
     val state = mutable.asStateFlow()
     private var stream: Job? = null
     private var startupSync: Job? = null
+    // Keep only the field names and request key for an uncertain write, never the preview contents.
+    private val pendingDecisions = mutableMapOf<String, CallSpec>()
 
     private fun change(f: (ScreenState) -> ScreenState) = mutable.update(f)
 
@@ -55,6 +57,30 @@ open class ClientModel(val repo: Repository) : ViewModel() {
 
     fun handled(id: String, label: String) = change {
         it.copy(handled = it.handled + (id to label))
+    }
+
+    fun decidePreview(key: String, next: CallSpec) {
+        if (key in state.value.handled) return
+        run {
+            val request =
+                pendingDecisions[key]?.takeIf {
+                    it.op == next.op && it.id == next.id && it.body == next.body
+                } ?: next
+            pendingDecisions[key] = request
+            try {
+                api.call(request)
+                val label = if (request.op == postMessageActionsIdConfirm) "已确认" else "已拒绝"
+                handled(key, label)
+                notice(label)
+                pendingDecisions.remove(key)
+            } catch (e: ApiError) {
+                if (e.code !in setOf(15001, 15005, 14001, 14002, 16001, 90004, 90005, 90006))
+                    throw e
+                pendingDecisions.remove(key)
+                handled(key, "预览已失效，请重新发起")
+                notice("内容或权限已变化，请重新获取预览")
+            }
+        }
     }
 
     fun favorite(id: String, activity: Obj?) = change {
@@ -107,6 +133,7 @@ open class ClientModel(val repo: Repository) : ViewModel() {
             startupSync?.cancel()
             repo.api.clear()
             repo.tasks.clear()
+            pendingDecisions.clear()
             mutable.value = ScreenState(ready = true)
         }
 
@@ -133,6 +160,7 @@ open class ClientModel(val repo: Repository) : ViewModel() {
         if (code in setOf(90004, 15001, 14001, 16001)) refresh()
         notice(
             when (e) {
+                is UploadPermitExpired -> "上传许可已过期，请重新选择图片"
                 is ApiError ->
                     e.message.orEmpty() + if (e.requestId.isBlank()) "" else " · ${e.requestId}"
                 is IOException -> "连接中断，请检查网络后重试"

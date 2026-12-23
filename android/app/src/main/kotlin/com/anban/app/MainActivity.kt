@@ -219,6 +219,12 @@ private fun Root(vm: ClientModel) {
                             composable("profile") { com.anban.profile.Profile(vm, go) }
                             composable("health") { com.anban.health.Health(vm) }
                             composable("schedule") { com.anban.schedule.Schedule(vm) }
+                            composable("timetable") {
+                                com.anban.schedule.Schedule(vm, showTimetable = true)
+                            }
+                            composable("edit-profile") {
+                                com.anban.profile.Profile(vm, go, editBasics = true)
+                            }
                             composable("notification") { com.anban.notification.Notices(vm, go) }
                         }
                 }

@@ -24,7 +24,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
 @Composable
-fun Profile(vm: ClientModel, go: (String) -> Unit) {
+fun Profile(vm: ClientModel, go: (String) -> Unit, editBasics: Boolean = false) {
     val state by vm.state.collectAsStateWithLifecycle()
     var password by remember { mutableStateOf("") }
     var next by remember { mutableStateOf("") }
@@ -65,7 +65,7 @@ fun Profile(vm: ClientModel, go: (String) -> Unit) {
                     trackColor = Color.White.copy(.8f),
                 )
             }
-            ProfileEditors(vm, overview)
+            ProfileEditors(vm, overview, editBasics)
         }
         Panel {
             MenuRow(Icons.Outlined.Psychology, "记忆与偏好") { go("memory") }

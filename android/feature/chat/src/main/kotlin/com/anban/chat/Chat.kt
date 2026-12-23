@@ -284,7 +284,9 @@ private fun ColumnScope.ThreadView(
                                 msg["file_ids"]?.jsonArray?.forEach {
                                     Picture(vm, it.jsonPrimitive.content)
                                 }
-                                msg.list("blocks").forEach { Block(it, active, vm, go) }
+                                msg.list("blocks").forEach { block ->
+                                    key(block.str("block_id")) { Block(block, active, vm, go, msg) }
+                                }
                                 if (msg.str("status") == "interrupted") Hint("回答未完成")
                             }
                             if (more)
@@ -567,11 +569,15 @@ private fun Starters(choose: (String) -> Unit) {
 }
 
 @Composable
-private fun Block(block: Obj, active: Boolean, vm: ClientModel, go: (String) -> Unit) {
+private fun Block(
+    block: Obj,
+    active: Boolean,
+    vm: ClientModel,
+    go: (String) -> Unit,
+    message: Obj = empty,
+) {
     val data = block.child("data")
     val rec = block.str("recommendation_id")
-    val id = block.str("action_id")
-    val version = block.num("action_version")
     when (block.str("type")) {
         "text" -> Text(data.str("text"), lineHeight = 24.sp)
         "activity_card" -> Recommendation(vm, rec, data, active, go)
@@ -581,81 +587,17 @@ private fun Block(block: Obj, active: Boolean, vm: ClientModel, go: (String) -> 
             }
         "profile_card",
         "schedule_card",
-        "memory_card",
+        "memory_card" -> PreviewCard(block, message, vm)
         "feedback_card" -> {
-            val kind = block.str("type")
-            Heading(
-                when (kind) {
-                    "profile_card" -> "资料调整"
-                    "schedule_card" -> "日程变更"
-                    "memory_card" -> "记忆提议"
-                    else -> "反馈邀请"
-                }
-            )
-            val fields = data.child("fields")
-            var selected by remember(block) { mutableStateOf(fields.keys.toSet()) }
-            fields.forEach { (name, v) ->
-                val content =
-                    if (v is Obj) v.str("before") + " → " + v.str("after") else v.toString()
-                if (kind == "profile_card")
-                    Toggle("$name  $content", name in selected) {
-                        selected = if (it) selected + name else selected - name
-                    }
-                else Text("$name  $content")
+            Heading("反馈邀请")
+            data.child("fields").forEach { (name, value) ->
+                Text(fieldLabel(name) + "  " + describe(value))
             }
-            val operation = data.str("operation")
-            val known =
-                when (kind) {
-                    "profile_card" ->
-                        operation in setOf("preview_profile_update", "preview_care_settings")
-                    "schedule_card" ->
-                        operation in
-                            setOf(
-                                "preview_create_event",
-                                "preview_update_event",
-                                "preview_delete_event",
-                                "preview_activity_schedule",
-                            )
-                    "memory_card" -> operation == "preview_memory_update"
-                    else -> false
-                }
-            var decided by remember(id, version) { mutableStateOf(false) }
-            val valid =
-                known &&
-                    !decided &&
-                    active &&
-                    id.isNotBlank() &&
-                    version > 0 &&
-                    data.str("preview_id").isNotBlank() &&
-                    fields.isNotEmpty()
-            if (valid) {
-                Confirm("确认变更", "仅提交本次核对的内容。", selected.isNotEmpty()) {
-                    vm.run {
-                        val body = obj("version" to version)
-                        send(
-                            postMessageActionsIdConfirm,
-                            id,
-                            if (kind == "profile_card") body.with("selected_fields" to selected)
-                            else body,
-                        )
-                        decided = true
-                        vm.notice("已确认")
-                    }
-                }
-                Link("拒绝") {
-                    vm.run {
-                        send(postMessageActionsIdReject, id, obj("version" to version))
-                        decided = true
-                    }
-                }
-            } else Hint("仅供查看")
+            Hint("仅供查看，可在行动结束后评价")
         }
         "suggested_actions" ->
-            data["actions"]?.jsonArray?.forEach {
-                when (it.jsonPrimitive.content) {
-                    "explore" -> Link("探索活动") { go("explore") }
-                    "schedule" -> Link("查看日程") { go("schedule") }
-                }
+            if (message.isSelectedAnswer()) {
+                shortcuts(data).forEach { action -> Link(action.label) { go(action.route) } }
             }
         else -> Hint("暂不支持此消息")
     }

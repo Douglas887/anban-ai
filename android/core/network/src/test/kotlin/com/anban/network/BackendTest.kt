@@ -4,8 +4,10 @@ import com.anban.common.ApiError
 import com.anban.datastore.Credentials
 import com.anban.model.*
 import com.anban.network.Op.*
+import java.time.Instant
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.toList
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -37,6 +39,129 @@ class BackendTest {
         MockResponse()
             .setHeader("Content-Type", "application/json")
             .setBody(obj("code" to 0, "data" to body).toString())
+
+    private val uploadPath = "/api/v1/files/upload?file_id=f1&upload_token=a%2Bb%3D"
+
+    private fun target() =
+        obj(
+            "mode" to "local",
+            "upload_url" to uploadPath,
+            "file_id" to "f1",
+            "method" to "POST",
+            "expires_at" to Instant.now().plusSeconds(120).toString(),
+            "headers" to obj("Content-Type" to "application/octet-stream", "X-Permit" to "test"),
+        )
+
+    @Test
+    fun uploadUsesOnlySignedRequestBetweenAuthenticatedPrepareAndComplete() = runBlocking {
+        MockWebServer().use { server ->
+            val api = Backend("http://localhost:${server.port}/", store)
+            api.restore()
+            val bytes = byteArrayOf(0, 1, 13, 10, -1)
+            val file = obj("id" to "f1", "status" to "ready", "purpose" to "chat")
+            listOf(target(), obj("file_id" to "f1"), file, file).forEach {
+                server.enqueue(reply(it))
+            }
+            assertEquals("f1", api.uploadImage("chat", bytes, "image/png"))
+            val (prepare, upload, complete, read) = List(4) { server.takeRequest() }
+            assertEquals("/api/v1/files/prepare", prepare.path)
+            assertEquals("POST", upload.method)
+            assertEquals(uploadPath, upload.path)
+            assertEquals("application/octet-stream", upload.getHeader("Content-Type"))
+            assertEquals("test", upload.getHeader("X-Permit"))
+            assertNull(upload.getHeader("Authorization"))
+            assertNull(upload.getHeader("Idempotency-Key"))
+            assertArrayEquals(bytes, upload.body.readByteArray())
+            assertEquals("/api/v1/files/complete", complete.path)
+            assertEquals(obj("file_id" to "f1").toString(), complete.body.readUtf8())
+            assertEquals("/api/v1/files/f1", read.path)
+            listOf(prepare, complete, read).forEach {
+                assertEquals("Bearer old", it.getHeader("Authorization"))
+            }
+            assertNotNull(prepare.getHeader("Idempotency-Key"))
+            assertNotEquals(
+                prepare.getHeader("Idempotency-Key"),
+                complete.getHeader("Idempotency-Key"),
+            )
+        }
+    }
+
+    @Test
+    fun uploadFailureOrMismatchedReceiptNeverCompletes() = runBlocking {
+        MockWebServer().use { server ->
+            val origin = "http://localhost:${server.port}"
+            val api = Backend(origin, store)
+            api.restore()
+            for (error in
+                listOf(
+                    MockResponse().setResponseCode(413).setBody("""{"code":15002}"""),
+                    reply(obj("file_id" to "wrong")),
+                    MockResponse().setResponseCode(307).setHeader("Location", "/elsewhere"),
+                )) {
+                server.enqueue(reply(target().with("upload_url" to origin + uploadPath)))
+                server.enqueue(error)
+                val count = server.requestCount
+                val failure =
+                    runCatching { api.uploadImage("artwork", byteArrayOf(1), "image/jpeg") }
+                        .exceptionOrNull()
+                assertNotNull(failure)
+                assertEquals(count + 2, server.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun staleFilePermitChecksSessionWithoutRetryingUpload() = runBlocking {
+        MockWebServer().use { server ->
+            val api = Backend("http://localhost:${server.port}", store)
+            api.restore()
+            fun expired() = MockResponse().setResponseCode(401).setBody("""{"code":10002}""")
+            for (revoked in listOf(false, true)) {
+                server.enqueue(reply(target()))
+                server.enqueue(expired())
+                server.enqueue(if (revoked) expired() else reply(obj("public_id" to "A")))
+                val error =
+                    runCatching { api.uploadImage("timetable", byteArrayOf(1), "image/png") }
+                        .exceptionOrNull()
+                if (revoked) assertEquals(10002, (error as ApiError).code)
+                else assertTrue(error is UploadPermitExpired)
+                assertEquals("/api/v1/files/prepare", server.takeRequest().path)
+                assertEquals(uploadPath, server.takeRequest().path)
+                assertEquals("/api/v1/auth/me", server.takeRequest().path)
+            }
+        }
+    }
+
+    @Test
+    fun cosRetainsSignedPutHeadersAndInvalidPermitsAreBlocked() {
+        val base = "https://api.example.org".toHttpUrl()
+        val cos =
+            target()
+                .with(
+                    "mode" to "cos",
+                    "method" to "PUT",
+                    "upload_url" to "https://files.example.org/object?signature=example",
+                    "headers" to
+                        obj(
+                            "Authorization" to "q-sign-algorithm=example",
+                            "content-type" to "image/png",
+                        ),
+                )
+        fun request(t: Obj) = uploadRequest(base, t, byteArrayOf(1), "image/jpeg")
+        val req = request(cos)
+        assertEquals("PUT", req.method)
+        assertEquals("image/png", req.body!!.contentType().toString())
+        assertEquals("q-sign-algorithm=example", req.header("Authorization"))
+        listOf(
+                cos.with("upload_url" to "http://files.example.org/object"),
+                target().with("upload_url" to "/files/upload?file_id=f1"),
+                target().with("file_id" to "wrong"),
+                target().with("expires_at" to Instant.EPOCH.toString()),
+                target().with("headers" to obj("Authorization" to "Bearer invalid")),
+                target().with("method" to "DELETE"),
+            )
+            .forEach { assertTrue(runCatching { request(it) }.isFailure) }
+    }
 
     @Test
     fun concurrentExpiredRequestsShareOneRotation() = runBlocking {

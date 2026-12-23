@@ -25,13 +25,13 @@ private val today
     get() = LocalDate.now()
 
 @Composable
-fun Schedule(vm: ClientModel) {
+fun Schedule(vm: ClientModel, showTimetable: Boolean = false) {
     var term by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
     var date by remember {
         mutableStateOf(today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toString())
     }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(if (showTimetable) 1 else 0) }
     Page("课表与日程") {
         ChoicesBar(listOf("个人日程", "课程表"), tab) { tab = it }
         if (tab == 0) Events(vm)

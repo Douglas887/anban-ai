@@ -33,8 +33,8 @@ private enum class Editor(val title: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ProfileEditors(vm: ClientModel, overview: Obj) {
-    var editor by remember { mutableStateOf<Editor?>(null) }
+internal fun ProfileEditors(vm: ClientModel, overview: Obj, editBasics: Boolean) {
+    var editor by remember { mutableStateOf(if (editBasics) Editor.Basics else null) }
     val state by vm.state.collectAsStateWithLifecycle()
     val profile = overview.child("profile")
     val tick = selectionTick()

@@ -5,6 +5,7 @@ import com.anban.datastore.Credentials
 import com.anban.model.*
 import com.anban.network.Op.*
 import java.io.IOException
+import java.time.OffsetDateTime
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.awaitClose
@@ -245,29 +246,57 @@ class Backend(private val origin: String, private val store: Credentials) : Gate
 
     override suspend fun upload(target: Obj, bytes: ByteArray, mime: String) =
         withContext(Dispatchers.IO) {
-            val file = bytes.toRequestBody(mime.toMediaType())
-            val request = Request.Builder()
-            if (target.str("mode") == "local") {
-                val body =
-                    MultipartBody.Builder()
-                        .setType(MultipartBody.FORM)
-                        .addFormDataPart("file_id", target.str("file_id"))
-                        .addFormDataPart("file", "image", file)
-                        .build()
-                request
-                    .url(url(CallSpec(postFilesUpload)))
-                    .header("Authorization", "Bearer ${session!!.access_token}")
-                    .post(body)
-            } else {
-                val dst = target.str("upload_url").toHttpUrl()
-                require(dst.isHttps && target.str("mode") == "cos")
-                request.url(dst).method(target.str("method"), file)
-                target.child("headers").forEach { (key, v) ->
-                    request.header(key, v.jsonPrimitive.content)
+            val request = uploadRequest(base, target, bytes, mime)
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw failure(response, response.body)
+                if (target.str("mode") == "local") {
+                    val reply = json.parseToJsonElement(response.body!!.string()).obj()
+                    if (reply.str("code") != "0")
+                        throw ApiError(reply.num("code"), reply.str("request_id"))
+                    check(reply.child("data").str("file_id") == target.str("file_id"))
                 }
             }
-            client.newCall(request.build()).execute().use {
-                if (!it.isSuccessful) throw failure(it, it.body)
-            }
+            Unit
         }
+}
+
+// Keep the signed query intact. Uploads never use the authenticated REST request builder.
+internal fun uploadRequest(base: HttpUrl, target: Obj, bytes: ByteArray, mime: String): Request {
+    val local = target.str("mode") == "local"
+    val method = target.str("method")
+    val raw = target.str("upload_url")
+    val id = target.str("file_id")
+    require(raw.isNotBlank() && id.isNotBlank() && method in setOf("POST", "PUT"))
+    val dst = if (local) requireNotNull(base.resolve(raw)) else raw.toHttpUrl()
+    require(dst.username.isEmpty() && dst.password.isEmpty() && dst.fragment == null)
+    if (local) {
+        require(
+            dst.isHttps ||
+                (base.host == "localhost" && dst.host == base.host && dst.port == base.port)
+        )
+        require(dst.queryParameterValues("file_id") == listOf(id))
+        require(!dst.queryParameterValues("upload_token").singleOrNull().isNullOrBlank())
+    } else require(target.str("mode") == "cos" && dst.isHttps)
+    if (!OffsetDateTime.parse(target.str("expires_at")).isAfter(OffsetDateTime.now()))
+        throw UploadPermitExpired()
+    val headers =
+        Headers.Builder()
+            .apply {
+                target.child("headers").forEach { (name, value) ->
+                    val content = value.jsonPrimitive.content
+                    require(
+                        !name.equals("Authorization", true) ||
+                            (!local && !content.startsWith("Bearer ", ignoreCase = true))
+                    )
+                    set(name, content)
+                }
+            }
+            .build()
+    // OkHttp uses the body's media type even when Content-Type was explicitly supplied.
+    val type = headers["Content-Type"] ?: if (local) "application/octet-stream" else mime
+    return Request.Builder()
+        .url(dst)
+        .headers(headers)
+        .method(method, bytes.toRequestBody(type.toMediaType()))
+        .build()
 }
