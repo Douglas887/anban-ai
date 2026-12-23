@@ -14,3 +14,10 @@ node_modules/
 dist/
 coverage/
 .vscode/
+~$*
+附件4：*.docx
+附件5：*.pdf
+
+# 华为申请资料（含个人信息与截图，不提交）
+申请材料清单*.xlsx
+Anban-450x800/

@@ -13,9 +13,9 @@
 .\gradlew.bat :app:installDemoDebug
 ```
 
-演示包名为 `com.anban.app.demo`，APK 位于 `app/build/outputs/apk/demo/debug/app-demo-debug.apk`。使用预填的虚构账号，勾选同意后注册。模拟数据只保存在进程中。回答、课表识别样例和推荐由本地脚本产生，演示时请使用虚构图片。没有真实健康记录或外部模型参与。
+演示包名为 `com.anban.health.demo`，APK 位于 `app/build/outputs/apk/demo/debug/app-demo-debug.apk`。使用预填的虚构账号，勾选同意后注册。模拟数据只保存在进程中。回答、课表识别样例和推荐由本地脚本产生，演示时请使用虚构图片。没有真实健康记录或外部模型参与。
 
-联调包名为 `com.anban.app`。以下示例中的域名需替换为团队提供的 HTTPS 业务后端域名。地址只含源站，客户端已包含 /api/v1。未配置时显示缺少服务地址，不会切换到演示数据。设备上的 localhost 指向设备本身。
+联调包名为 `com.anban.health`。以下示例中的域名需替换为团队提供的 HTTPS 业务后端域名。地址只含源站，客户端已包含 /api/v1。未配置时显示缺少服务地址，不会切换到演示数据。设备上的 localhost 指向设备本身。
 
 ```powershell
 .\gradlew.bat :app:installLiveDebug "-PanbanApi=https://api.example.org"
