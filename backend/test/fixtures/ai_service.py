@@ -1,14 +1,18 @@
 """API11 opt-in interoperability fixture. Never imported by production."""
 
+import os
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
+import httpx
 from anban_ai import main
 from anban_ai.llm.schemas import StreamEvent
 
 
 class FakeLLM:
     async def generate_structured(self, messages, schema, **kwargs):
+        if os.getenv("ANBAN_TEST_TOOL_PORT"):
+            return SimpleNamespace(data={"intents": ["recommend"], "items": []})
         return SimpleNamespace(data={"intents": ["chat"]})
 
     async def stream(self, messages, **kwargs):
@@ -25,7 +29,26 @@ def create_fixture():
     @asynccontextmanager
     async def lifespan(app):
         app.state.llm = FakeLLM()
-        yield
+        port = os.getenv("ANBAN_TEST_TOOL_PORT")
+        if not port:
+            yield
+            return
+
+        # Test-only HTTP on loopback. Production ToolsClient still requires HTTPS.
+        async with httpx.AsyncClient(trust_env=False) as local:
+
+            async def forward(request):
+                assert request.url.host == "backend.test"
+                request.url = request.url.copy_with(
+                    scheme="http", host="127.0.0.1", port=int(port)
+                )
+                return await local.send(request)
+
+            async with httpx.AsyncClient(
+                base_url="https://backend.test", transport=httpx.MockTransport(forward)
+            ) as tools:
+                app.state.tools_http = tools
+                yield
 
     app.router.lifespan_context = lifespan
     return app

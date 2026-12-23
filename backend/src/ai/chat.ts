@@ -1,3 +1,4 @@
+import {activityCandidate} from '../activity/chat-cards';
 import {z} from 'zod';
 import {ChatContext,ChatProvider} from '../chat/generation';
 import {ApiError} from '../auth/store';
@@ -19,12 +20,16 @@ const previewTypes={
  preview_care_settings:'profile_card',
 } as const;
 const card=z.object({operation:z.enum(['preview_create_event','preview_update_event','preview_delete_event','preview_profile_update','preview_memory_update','preview_activity_schedule','preview_care_settings']),preview_id:z.string().min(1).max(64),fields:z.record(z.string(),z.unknown())}).strict();
-function mapBlock(raw:unknown,advertised:Set<string>,tools:string[]){
+function mapBlock(raw:unknown,advertised:Set<string>,tools:string[],catalogRead:boolean){
  const parsed=block.safeParse(raw);if(!parsed.success)return protocolError();const b=parsed.data;
  if(!advertised.has(b.type))return protocolError();
  if(b.type==='text'){
   const data=textData.safeParse(b.data);if(!data.success)return protocolError();
   return {type:'block' as const,block_id:b.block_id,block_type:'text',data:data.data};
+ }
+ if(b.type==='activity_card'){
+  const proposal=activityCandidate.safeParse(b.data);
+  return {type:'block' as const,block_id:b.block_id,block_type:b.type,data:catalogRead&&proposal.success?proposal.data:{}};
  }
  if(['profile_card','memory_card','schedule_card'].includes(b.type)){
   const data=card.safeParse(b.data);if(!data.success)return protocolError();
@@ -53,13 +58,13 @@ export class AiChatProvider implements ChatProvider{
    const request={context:{task_id:context.task_id,now:context.now,timezone:context.timezone,tools,...(memories?{memories}:{})},history:context.history.filter(turn=>turn.text.trim()).map(({role,text})=>({role,text})),input:{role:'user',text:context.input.text}};
    const response=await this.client.call('chat',controller.signal,request,await taskToken(this.config,authority));body=response.body??undefined;
    if(!body||!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream'))protocolError();
-   let seq=0,started=false;const finalized=new Set<string>(),advertised=new Set(capabilities.block_types);
+   let seq=0,started=false,catalogRead=false;const finalized=new Set<string>(),advertised=new Set(capabilities.block_types);
    const calls=new Map<string,{name:string;ended:boolean}>();
    for await(const event of parseSse(body!,controller.signal)){
     if(event.id!==++seq)protocolError();
     if(!started){if(event.event!=='start'||!generation.safeParse(event.data).success||(event.data as any).generation_id!==context.task_id)protocolError();started=true;continue;}
     if(event.event==='delta'){const value=delta.safeParse(event.data);if(!value.success)return protocolError();if(finalized.has(value.data.block_id))protocolError();yield {type:'delta',...value.data};}
-    else if(event.event==='block'){const value=mapBlock(event.data,advertised,tools);if(finalized.has(value.block_id))protocolError();finalized.add(value.block_id);yield value;}
+    else if(event.event==='block'){const value=mapBlock(event.data,advertised,tools,catalogRead);if(finalized.has(value.block_id))protocolError();finalized.add(value.block_id);yield value;}
     else if(event.event==='tool_start'){
      const value=progress.safeParse(event.data);if(!value.success)return protocolError();
      if(!tools.includes(value.data.tool_name)||calls.has(value.data.call_id)||calls.size>=100)return protocolError();
@@ -68,6 +73,7 @@ export class AiChatProvider implements ChatProvider{
     else if(event.event==='tool_end'){
      const value=progressEnd.safeParse(event.data);if(!value.success)return protocolError();const call=calls.get(value.data.call_id);
      if(!call||call.ended||call.name!==value.data.tool_name)return protocolError();
+     if(call.name==='get_activity_templates'&&value.data.ok)catalogRead=true;
      call.ended=true;yield {type:'tool_end',...value.data};
     }
     else if(event.event==='done'){if(!generation.safeParse(event.data).success||(event.data as any).generation_id!==context.task_id||!finalized.size||[...calls.values()].some(c=>!c.ended))protocolError();abort();yield {type:'done'};return;}

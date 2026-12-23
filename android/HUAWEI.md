@@ -47,8 +47,8 @@ adb reverse tcp:18444 tcp:18444
 .\gradlew.bat :app:assembleLiveDebug :app:assembleLiveDebugAndroidTest :core:network:testDebugUnitTest "-PanbanApi=https://localhost:18443" "-PanbanLoopbackTls=$backend/tls"
 adb install -r app/build/outputs/apk/live/debug/app-live-debug.apk
 adb install -r app/build/outputs/apk/androidTest/live/debug/app-live-debug-androidTest.apk
-adb shell am instrument -w -e anbanHuaweiTest closed com.anban.app.test/androidx.test.runner.AndroidJUnitRunner
-adb shell am instrument -w -e anbanHuaweiTest fixture com.anban.app.test/androidx.test.runner.AndroidJUnitRunner
+adb shell am instrument -w -e anbanHuaweiTest closed com.anban.health.test/androidx.test.runner.AndroidJUnitRunner
+adb shell am instrument -w -e anbanHuaweiTest fixture com.anban.health.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 - 完成后用 `adb reverse --remove tcp:18444` 和 `adb reverse --remove tcp:18443` 移除转发，用 `$services | Stop-Process` 停止本次服务，按创建时的名称停止临时容器。

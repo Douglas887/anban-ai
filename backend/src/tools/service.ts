@@ -42,6 +42,15 @@ export class ToolsService{
   else if(phase!=='source'&&task.state!=='completed')return denied();
   const s=this.scopeOf(g);if(g.scope_digest!==digest(s))return denied();if((await this.healthScope(tx,user,s)??null)!==g.authorization_scopes_digest)return denied();return g;
  }
+ async chatAuthority(task_id:string,attempt:number,enableCatalog=false){
+  const authority=await this.chat.aiAuthority(task_id,attempt);
+  let grant=await this.readTaskGrant(task_id,attempt);
+  // Opt in to public templates only. Never widen a pre-existing task scope.
+  if(!grant&&enableCatalog){
+   grant=await this.registerTaskGrant(task_id,attempt,{tools:['get_activity_templates']});
+  }
+  return grant?{...authority,scope:this.scopeOf(grant),expires_at:Math.min(authority.expires_at,+grant.expires_at)}:authority;
+ }
  async readTaskGrant(task_id:string,attempt:number){const a=await this.chat.aiAuthority(task_id,attempt);return this.chat.access.user(a.sub,async tx=>{const t=await this.chat.rawTask(tx,a.sub,task_id);await this.chat.verifyTask(tx,a.sub,t);return this.verifyTaskScope(tx,a.sub,t,'http');});}
  async revokeTaskGrant(task_id:string,attempt:number){const owner=await this.chat.db.ai_generation_tasks.findUnique({where:{id:task_id},select:{conversation:{select:{user_id:true}}}});if(!owner)return denied();return this.chat.access.user(owner.conversation.user_id,async tx=>{const rows=await tx.ai_tool_previews.findMany({where:{grant:{task_id,attempt},status:'pending'},select:{id:true}});await clearToolPreviews(tx,owner.conversation.user_id,rows.map(r=>r.id));return tx.ai_tool_grants.updateMany({where:{task_id,attempt,revoked_at:null},data:{revoked_at:new Date()}});});}
  private async authorized<T>(authorization:string|undefined,grant:string|undefined,fn:(tx:Tx,user:string,g:ai_tool_grants,s:TaskScope)=>Promise<T>){

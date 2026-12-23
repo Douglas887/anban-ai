@@ -50,7 +50,10 @@ async function main(){
   const push=new PushService(infra.db,auth,new Map(),cipher,()=>new Date(),async(tx,user,source)=>!!await care.resolve(tx,user,source),(tx,user,id)=>care.verifyDelivery(tx,user,id));
   const notifications=new NotificationService(infra.db,auth,push,()=>new Date(),care.sources);
   careQueue=new CareScheduler(care,infra.redis,push);
-  const aiProvider:AiChatProvider|undefined=aiConfig?new AiChatProvider(aiConfig,async(id,attempt)=>{const authority=await chat!.aiAuthority(id,attempt);const grant=await tools?.readTaskGrant(id,attempt);return grant?{...authority,scope:tools!.scopeOf(grant),expires_at:Math.min(authority.expires_at,+grant.expires_at)}:authority;}):undefined;
+  const enableCatalog=process.env.AI_CHAT_ACTIVITY_TEMPLATES_ENABLED==='true';
+  const aiProvider=aiConfig?new AiChatProvider(aiConfig,(id,attempt)=>
+   tools?tools.chatAuthority(id,attempt,enableCatalog):chat!.aiAuthority(id,attempt)
+  ):undefined;
   chat=new ChatService(infra.db,auth,infra.redis,aiProvider,()=>new Date(),(actor,id)=>files.accessForActor(actor,id),memory,feedback,care);
   const profiles=new ProfileService(infra.db,auth,infra.redis,feedback);
   const tools:ToolsService|undefined=toolsConfig?new ToolsService(toolsConfig,chat,new ToolQueries(profiles,health,calendar,activity,memory,feedback)):undefined;

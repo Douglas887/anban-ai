@@ -150,6 +150,15 @@ async def api(keys, headers, provider, monkeypatch):
         )
 
 
+async def test_android_photo_break_needs_only_template_access(api, body):
+    body["context"]["tools"] = [TEMPLATES]
+    frames = await api.post(body, "还有五分钟，想拍照")
+    cards = [b["data"] for event, b in frames if event == "block" and b["type"] == "activity_card"]
+    assert len(cards) == 1
+    assert cards[0]["category_id"] == "photo" and cards[0]["duration_minutes"] <= 5
+    assert [call["tool_name"] for call in api.calls] == [TEMPLATES]
+
+
 async def test_direct_template_response_and_privacy(api, body):
     body["context"]["preferences"] = ["摄影"]
     body["filters"]["description"] = "请推荐活动，private-text"

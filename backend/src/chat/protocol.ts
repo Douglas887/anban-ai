@@ -1,3 +1,4 @@
+import type {ActivityBlock} from '../activity/chat-cards';
 import {z} from 'zod';
 import {ApiError} from '../auth/store';
 const blockId=z.string().min(1).max(80);
@@ -7,16 +8,16 @@ const event=z.discriminatedUnion('type',[
  z.object({type:z.literal('done')}).strict(),
 ]);
 export type CardBlock={block_id:string;type:'profile_card'|'memory_card'|'schedule_card';action_id:string;action_version:number;data:Record<string,unknown>};
-export type Block=CardBlock|{block_id:string;type:'text'|'suggested_actions';data:{text:string}|{actions:string[]}};
+export type Block=ActivityBlock|CardBlock|{block_id:string;type:'text'|'suggested_actions';data:{text:string}|{actions:string[]}};
 export type Output={blocks:Block[];count:number;wireBytes:number};
 export const emptyOutput=():Output=>({blocks:[],count:0,wireBytes:0});
 const fail=():never=>{throw new ApiError(422,20003,'生成内容不符合协议或超出限制');};
-export function applyEvent(state:Output,input:unknown,trusted?:CardBlock){
+export function applyEvent(state:Output,input:unknown,trusted?:CardBlock|ActivityBlock){
  const parsed=event.safeParse(input);if(!parsed.success)return fail();const e=parsed.data;
  if(state.count>=2000)return fail();
  if(e.type==='done'){state.count++;return {event:'done',payload:{}};}
  const old=state.blocks.find(b=>b.block_id===e.block_id);let block:Block;
- if(old&&'action_id' in old&&trusted?.action_id!==old.action_id)return fail();
+ if(old&&'action_id' in old&&(!trusted||!('action_id' in trusted)||trusted.action_id!==old.action_id))return fail();
  if(e.type==='delta'){
   if(old&&old.type!=='text')return fail();
   block={block_id:e.block_id,type:'text',data:{text:((old?.data as {text?:string})?.text??'')+e.text}};

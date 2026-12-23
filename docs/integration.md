@@ -99,3 +99,30 @@ API12范围见[受控工具](api/ai-tools.md)和[实施计划](superpowers/plans
 后端本轮152项默认测试和226项隔离SQL/Redis测试通过，共378项；十一迁移重复应用、schema diff、构建、Prisma与已有真实FastAPI文字互通通过。项目实际库未应用迁移。已有通知测试曾一次等待provider超时，后续完整回归未复现，仍保留诊断并记录未明根因。完整边界和复现入口见后端说明。
 
 三方下一步交接：总工程师提供可信任务范围登记与卡片确认规则；AI负责人接入七种预览调度并按声明能力输出预览引用；Android负责人核对fields._preview只读展示、字段选择、确认/拒绝和失效处理。授权界面、范围授予策略与生产凭据轮换需单独落实，不能为联调直接放开22工具。真实模型和华为读取仍保持关闭。
+
+## 五分钟课间联调记录
+
+本地 `lmk/integration` 纳入后端 `89b78df`、Android `f60a204`，合并提交 `bcb729e`。SSH 拉取审批超时，改用 GitHub 连接器读取 `dev` 的 `b7ac48a`。对照共同基线，AI 六个差异文件和根目录 .gitignore 按远端 blob ID 逐一核对，快照提交 `a18e09e`。这次同步保留文件内容，后续网络恢复时仍需 fetch 并合入 dev 原始历史。本轮交付目标为共享分支 `lmk/integration`。
+
+从仓库根目录运行以下离线检查，依赖已安装的后端依赖和 AI 测试环境。
+
+```powershell
+npm --prefix backend run build
+ai/.venv/Scripts/python.exe backend/scripts/check-break-cards.py
+```
+
+脚本使用 FastAPI 测试中的虚构目录和模型替身，回放真实 Node 桥接、候选校验和消息块处理。四个场景的 6 张卡片均保留了后端生成的推荐 ID。这里的目录和推荐存储是内存替身，持久性由下面的 SQL 测试验证。
+
+### 从对话到反馈
+
+Android 快捷语“还有五分钟，想拍照”进入限时摄影推荐流程，最多返回一项。后端只在模板查询获准并成功后接收 AI 候选。回答成功时核对启用模板的标题、分类与分钟数，使用库内操作步骤和约束，生成本人 recommendation_id 并关联回答。推荐、卡片事件、回答与 done 在同一事务提交。未知或歧义模板、时长不符、伪造 ID 均不能形成可接受推荐。失败生成不写推荐。
+
+在具备 Docker、后端依赖和 AI 虚拟环境的机器上，可以从仓库根目录运行以下回归。普通集成测试使用合成提供者。设置 ANBAN_BREAK_INTEROP=1 后，新增用例启动真实 FastAPI 路由和 FakeLLM，用临时凭据通过回环 HTTP 调用 NestJS 的 T12。仅测试夹具转换回环地址，生产 HTTPS 校验保持不变。
+
+```powershell
+$env:ANBAN_BREAK_INTEROP = '1'
+try { npm --prefix backend run test:integration }
+finally { Remove-Item Env:ANBAN_BREAK_INTEROP }
+```
+
+本轮本机使用随机临时 MySQL 8、内存队列替身、真实 HTTP 路由与可控时钟跑通上述跨语言用例。校验推荐与 SSE 的 ID 一致、其他账号无法接受、两段计时 120 秒与 180 秒之间暂停 60 秒、到时仍在计时、缺本人确认被拒、明确完成后成长统计增加一次及反馈保存一次。重复接受、完成和提交反馈均复用原结果。反馈明确选择不用于个性化。后端默认 153 项、AI 推荐及对话意图相关 189 项通过。未验收真实 Redis 调度、Android 真机、真实模型或华为读取。

@@ -8,7 +8,7 @@ from ..companion import Mode
 from ..contracts import SERVICE
 from ..dispatch import Query, dispatch
 from ..errors import bad_request, denied
-from ..intent import DISCOVER, GOALS, NO_LOOKUP, Decision, Intent
+from ..intent import DISCOVER, GOALS, NO_LOOKUP, PHOTO_BREAK, Decision, Intent
 from ..llm.client import LLMClient
 from ..security import TaskGrant
 from ..tools import ToolsClient
@@ -48,6 +48,8 @@ def chat_limit(decision: Decision, text: str, *, followup: bool = False) -> int:
         or re.search(r"找个?活动|换一批活动", text)
     ):
         return 0
+    if re.fullmatch(PHOTO_BREAK, text):
+        return 1
     if decision.support.mode == Mode.SUGGEST or re.search(
         r"(?:一|1)(?:个(?!人)|项|条|种|张)", clean(text)
     ):
