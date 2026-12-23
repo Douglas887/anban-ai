@@ -1,3 +1,4 @@
+import {PendingActivities} from '../activity/chat-cards';
 import {MemoryView} from '../memory/service';
 import {Queue,Worker,Job,DelayedError} from 'bullmq';
 import {randomUUID} from 'node:crypto';
@@ -57,6 +58,7 @@ export class GenerationRunner{
    }).catch(error=>{heartbeatError=error;controller.abort();}).finally(()=>checking=false);},1000);heartbeat.unref();
    if(!this.provider)throw new ApiError(503,20001,'AI服务尚未接入');
    if(claim.fileIds.length){if(!this.provider.images||!this.chat.imageAccess)throw new ApiError(503,20001,'图片理解能力尚未接入');Object.assign(claim.context,{images:await Promise.all(claim.fileIds.map(id=>this.chat.imageAccess!(claim.actor,id)))});}
+   const activities=new PendingActivities();
    const iterator=this.provider.generate(claim.context,controller.signal)[Symbol.asyncIterator](),output=emptyOutput(),deadline=Date.now()+120000;let done=false;const toolCalls=new Map<string,{name:string;ended:boolean}>();
    while(!done){
     const next=await this.next(iterator,controller.signal,deadline);if(next.done)throw new ApiError(502,20002,'生成流提前结束');
@@ -94,13 +96,18 @@ export class GenerationRunner{
             await this.chat.emit(tx, id, raw.type, payload);
             return { event: 'progress', payload };
         }
+        if(raw?.block_type==='activity_card' && activities.collect(raw,output))return {event:'pending',payload:{}};
         const bound = await this.chat.toolCards?.bind(tx, user, task, raw);
         return applyEvent(output, raw, bound?.type === 'trusted_card' ? bound.block : undefined);
     });
-    if (event.event === 'progress')
+    if (event.event === 'progress'||event.event==='pending')
         continue;
-    if(event.event==='done'){if([...toolCalls.values()].some(c=>!c.ended))throw new ApiError(422,20003,'工具调用未结束');if(!output.blocks.length)throw new ApiError(422,20003,'生成未返回有效内容');await this.chat.access.user(user,async tx=>{
-     const task=await this.chat.rawTask(tx,user,id);if(task.state!=='running'||task.attempt!==attempt)return;await this.chat.verifyTask(tx,user,task);await this.chat.finish(tx,user,id,'completed',undefined,output.blocks);
+    if(event.event==='done'){if([...toolCalls.values()].some(c=>!c.ended))throw new ApiError(422,20003,'工具调用未结束');await this.chat.access.user(user,async tx=>{
+     const task=await this.chat.rawTask(tx,user,id);if(task.state!=='running'||task.attempt!==attempt)return;await this.chat.verifyTask(tx,user,task);
+     const cards=await activities.commit(tx,user,task.result!.id,task.feedback_enabled?task.feedback_version:null,output,this.chat.clock());
+     if(!output.blocks.length)throw new ApiError(422,20003,'生成未返回有效内容');
+     for(const card of cards)await this.chat.emit(tx,id,card.event,card.payload);
+     await this.chat.finish(tx,user,id,'completed',undefined,output.blocks);
     });done=true;}
     else await this.chat.access.user(user,async tx=>{
      const task=await this.chat.rawTask(tx,user,id);if(task.state!=='running'||task.attempt!==attempt){controller.abort();return;}

@@ -102,7 +102,7 @@ API12范围见[受控工具](api/ai-tools.md)和[实施计划](superpowers/plans
 
 ## 五分钟课间联调记录
 
-本地 `lmk/integration` 纳入后端 `89b78df`、Android `f60a204`，合并提交 `bcb729e`。SSH 拉取审批超时，改用 GitHub 连接器读取 `dev` 的 `b7ac48a`。对照共同基线，AI 六个差异文件和根目录 .gitignore 按远端 blob ID 逐一核对，快照提交 `a18e09e`。这次同步保留文件内容，后续网络恢复时仍需 fetch 并合入 dev 原始历史。没有推送共享分支。
+本地 `lmk/integration` 纳入后端 `89b78df`、Android `f60a204`，合并提交 `bcb729e`。SSH 拉取审批超时，改用 GitHub 连接器读取 `dev` 的 `b7ac48a`。对照共同基线，AI 六个差异文件和根目录 .gitignore 按远端 blob ID 逐一核对，快照提交 `a18e09e`。这次同步保留文件内容，后续网络恢复时仍需 fetch 并合入 dev 原始历史。本轮交付目标为共享分支 `lmk/integration`。
 
 从仓库根目录运行以下离线检查，依赖已安装的后端依赖和 AI 测试环境。
 
@@ -111,8 +111,18 @@ npm --prefix backend run build
 ai/.venv/Scripts/python.exe backend/scripts/check-break-cards.py
 ```
 
-脚本复用 AI 的 FastAPI 测试、模型和工具替身，把四个场景的对话事件交给 Node 桥接和消息块处理函数。工具进度跳过，未启动数据库、真实模型或手机。四个 AI 用例通过，但六张 activity_card 全部降级为文字，可接受的推荐 ID 为零，检查打印 BLOCKED 并以非零状态结束。此检查用于定位转换边界，不验证生成任务事务或手机端体验。
+脚本使用 FastAPI 测试中的虚构目录和模型替身，回放真实 Node 桥接、候选校验和消息块处理。四个场景的 6 张卡片均保留了后端生成的推荐 ID。这里的目录和推荐存储是内存替身，持久性由下面的 SQL 测试验证。
 
-下一步需在后端按授权核对模板和时长，在本人生成任务事务内保存推荐并补发 recommendation_id。继续拒绝模型自行指定的业务 ID。接着验证 Android 接受、开始、暂停、继续、本人确认完成、反馈和再次推荐，检查未授权反馈不会被使用。当前生产任务权限仍为空。
+### 从对话到反馈
 
-本轮后端默认 152 项及 AI 关怀、日程、推荐 329 项通过，Node 到真实 FastAPI 的文字互通使用 FakeLLM 通过。Docker 未启动，本机未找到 Android SDK，隔离 SQL 和模拟器全流程尚未验证。
+Android 快捷语“还有五分钟，想拍照”进入限时摄影推荐流程，最多返回一项。后端只在模板查询获准并成功后接收 AI 候选。回答成功时核对启用模板的标题、分类与分钟数，使用库内操作步骤和约束，生成本人 recommendation_id 并关联回答。推荐、卡片事件、回答与 done 在同一事务提交。未知或歧义模板、时长不符、伪造 ID 均不能形成可接受推荐。失败生成不写推荐。
+
+在具备 Docker、后端依赖和 AI 虚拟环境的机器上，可以从仓库根目录运行以下回归。普通集成测试使用合成提供者。设置 ANBAN_BREAK_INTEROP=1 后，新增用例启动真实 FastAPI 路由和 FakeLLM，用临时凭据通过回环 HTTP 调用 NestJS 的 T12。仅测试夹具转换回环地址，生产 HTTPS 校验保持不变。
+
+```powershell
+$env:ANBAN_BREAK_INTEROP = '1'
+try { npm --prefix backend run test:integration }
+finally { Remove-Item Env:ANBAN_BREAK_INTEROP }
+```
+
+本轮本机使用随机临时 MySQL 8、内存队列替身、真实 HTTP 路由与可控时钟跑通上述跨语言用例。校验推荐与 SSE 的 ID 一致、其他账号无法接受、两段计时 120 秒与 180 秒之间暂停 60 秒、到时仍在计时、缺本人确认被拒、明确完成后成长统计增加一次及反馈保存一次。重复接受、完成和提交反馈均复用原结果。反馈明确选择不用于个性化。后端默认 153 项、AI 推荐及对话意图相关 189 项通过。未验收真实 Redis 调度、Android 真机、真实模型或华为读取。

@@ -24,6 +24,8 @@ class Replay:
         async def capture(body, text):
             frames = await original(body, text)
             payload = {"frames": frames, "context": body["context"], "text": text}
+            # Independent fixture catalog, never derived from the returned cards.
+            payload["templates"] = api.tools["get_activity_templates"]["items"]
             run = await asyncio.to_thread(
                 subprocess.run,
                 ["node", "backend/scripts/replay-break-cards.cjs"],
@@ -42,7 +44,11 @@ class Replay:
 if __name__ == "__main__":
     replay = Replay()
     status = pytest.main(
-        [str(ROOT / "ai/tests/test_recommendations.py") + "::test_cards_and_tool_progress", "-q"],
+        [
+            str(ROOT / "ai/tests/test_recommendations.py")
+            + "::test_cards_and_tool_progress",
+            "-q",
+        ],
         plugins=[replay],
     )
     if status or not replay.results:

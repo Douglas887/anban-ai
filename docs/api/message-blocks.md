@@ -15,6 +15,8 @@
 | feedback_card | Card | 快捷评价、标签及可选文字，可拒绝回答 |
 | suggested_actions | Suggested | actions 只列允许的操作标识，由 App 映射到已有业务入口 |
 
+聊天中的 activity_card 需要已获准且成功的 get_activity_templates 调用。AI 仅提交候选，不传推荐 ID。后端按标题、分类和时长匹配唯一启用模板，以模板中的步骤和约束生成快照。回答提交时在 done 前发送卡片，顶层 recommendation_id 对应本人的持久推荐。App 等回答完成且选中后才允许接受。计时结束仍须本人确认完成，反馈按单独授权保存。
+
 ## 示例
 
 ```json

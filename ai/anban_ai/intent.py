@@ -36,6 +36,11 @@ STRATEGIES = {
     Intent.CHAT: "自然接续对话，指代不清时简短追问。",
 }
 
+# A short time budget paired with a concrete activity, as in the Android shortcut.
+PHOTO_BREAK = (
+    r"^\s*(?:还有|只有|还剩|只剩)\s*(?:[1-9]\d?|[一二三四五六七八九十]+)"
+    r"分钟[，,\s]*想拍照[。！!\s]*$"
+)
 DISCOVER = r"新(?:的)?(?:兴趣|爱好)|(?:探索|发现|拓展)(?:一下)?兴趣|兴趣探索|相关兴趣|兴趣推荐"
 RULES = {
     Intent.STATE: r"疲惫|有点累|好累|很累|没精神|睡不好|没睡好|状态怎么样|健康概览|身体状态",
@@ -51,7 +56,7 @@ RULES = {
     r"|推荐(?:理由|依据|原因)|解释.{0,6}推荐|(?:这个|这项|那个)活动为什么适合"
     r"|(?:根据|依据|基于)什么.{0,5}推荐",
     Intent.EXPLORE: DISCOVER + r"|培养.{0,5}爱好|尝试新|没试过的|想试试",
-    Intent.RECOMMEND: r"推荐(?!的|过)|做什么|干点?什么|做点什么|想做点|给个建议|"
+    Intent.RECOMMEND: PHOTO_BREAK + r"|推荐(?!的|过)|做什么|干点?什么|做点什么|想做点|给个建议|"
     r"安排个活动|找个?活动|换一批活动|(?<!不)想换换脑子",
 }
 

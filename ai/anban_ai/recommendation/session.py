@@ -3,7 +3,7 @@
 import re
 from dataclasses import replace
 
-from ..intent import DISCOVER, activity_request
+from ..intent import DISCOVER, PHOTO_BREAK, activity_request
 from ..state import TurnState
 from ..usage import request_text
 from .constraints import Requirements, requirements
@@ -12,7 +12,7 @@ from .experience import split_experiences
 from .features import clean, describe
 
 ACTIVITY_REQUEST = re.compile(
-    DISCOVER + r"|活动|做点什么|干点?什么|做什么|想做点|换换脑子|"
+    PHOTO_BREAK + "|" + DISCOVER + r"|活动|做点什么|干点?什么|做什么|想做点|换换脑子|"
     r"试试.{0,5}(?:摄影|速写|绘画|运动)|推荐.{0,10}(?:分钟|轻松|室内|户外)"
 )
 RESET = re.compile(

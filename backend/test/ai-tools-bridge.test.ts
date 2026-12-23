@@ -136,6 +136,21 @@ it('rejects mismatched preview types and model-supplied action credentials', asy
   ]) await expect(fixture([start, ['block', value], done], options).collect()).rejects.toMatchObject({code: 20003});
 });
 
+it('requires a successful authorized template lookup before forwarding a candidate',async()=>{
+  const data={title:'观察光影',instructions:'观察身边的光影',rationale:'课间',category_id:'photography',duration_minutes:5,direction:'discovery'};
+  const block:Frame=['block',{block_id:'photo',type:'activity_card',data}];
+  const tool={tool_name:'get_activity_templates',call_id:'catalog'};
+  const options={scope:{...scope,tools:[tool.tool_name]},blocks:['text','activity_card']};
+  for(const ok of [false,true]){
+    const frames:Frame[]=[start,['tool_start',tool],['tool_end',{...tool,ok}],block,done];
+    const events=await fixture(frames,options).collect();
+    expect(events[2]).toMatchObject({block_type:'activity_card'});
+    expect((events[2] as any).data).toEqual(ok?data:{});
+  }
+  const events=await fixture([start,block,done],options).collect();
+  expect((events[0] as any).data).toEqual({});
+});
+
 it('strips unsupported advertised card data before the backend safe fallback', async () => {
   const f = fixture([start, ['block', {block_id: 'a', type: 'activity_card', data: {recommendation_id: 'forged'}}], done], {
     scope, blocks: ['text', 'activity_card'],
