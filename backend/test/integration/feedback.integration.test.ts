@@ -35,3 +35,28 @@ it('concurrent same-version analysis keeps first valid result and one pending ca
 it('forget barrier rejects old feedback but explicit delete/recreate expression is eligible with newer revision',async()=>{await on();const f=await feedback(),actor=await auth.authorize(token);await infra.db.users.update({where:{id:actor.id},data:{memory_forget_before:new Date(+now+500)}});await expect(s.analyze(actor,f.id,1,{analyze:async()=>({class:'preference',suggestion:{category:'pref',content:'old expression'}})})).rejects.toMatchObject({status:409});await s.delete(token,f.id,1,randomUUID());now=new Date(+now+1000);const fresh=await s.create(token,'recommendation',f.recommendation_id,entry,randomUUID()) as any;expect(fresh.version).toBe(3);await s.analyze(actor,fresh.id,3,{analyze:async()=>({class:'preference',suggestion:{category:'pref',content:'new expression'}})});expect(await infra.db.memory_candidates.count({where:{feedback_id:f.id,source_version:3,status:'pending'}})).toBe(1);});
 it('late personalized recommendation cannot persist after global consent revocation',async()=>{await on();await feedback();let release!:()=>void,entered!:()=>void,ctx:any;const ready=new Promise<void>(r=>entered=r),provider={recommend:async(_f:any,c:any)=>{ctx=c;entered();await new Promise<void>(r=>release=r);return [];}},service=new ActivityService(infra.db,auth,activity.calendar,()=>now,provider,s),pending=service.recommend(token,{description:'test'},randomUUID());await ready;expect(ctx.feedback.length).toBeGreaterThan(0);await on(false);release();await expect(pending).rejects.toMatchObject({status:409});});
 it('individual withdrawal clears analysis and pending candidates while preserving global consent',async()=>{await on();const f=await feedback(),actor=await auth.authorize(token);await s.analyze(actor,f.id,1,{analyze:async()=>({class:'preference',suggestion:{category:'pref',content:'row withdrawal'}})});await s.update(token,f.id,{version:1,entry:{text:'kept private',allow_personalization:false}},randomUUID());expect(await infra.db.feedback_analysis.count({where:{feedback_id:f.id}})).toBe(0);expect((await infra.db.memory_candidates.findFirstOrThrow({where:{feedback_id:f.id}})).proposed_text).toBeNull();expect((await infra.db.user_settings.findUniqueOrThrow({where:{user_id:actor.id}})).feedback_use).toBe(true);await expect(s.analyze(actor,f.id,2,{analyze:async()=>({class:'temporary'})})).rejects.toMatchObject({status:409});});
+
+it('triggers analysis only after both consents and keeps a confirmed receipt on provider failure',async()=>{
+ const calls:unknown[]=[];
+ const analyzer=new FeedbackService(infra.db,auth,memory,()=>now,{async analyze(v){
+  calls.push(v);
+  if(calls.length>1)throw Error('offline');
+  return {class:'temporary'};
+ }});
+ async function submit(allow:boolean){
+  const r=await rec();
+  await activity.skip(token,r.id,randomUUID());
+  const key=randomUUID();
+  const send=()=>analyzer.create(token,'recommendation',r.id,{rating:4,allow_personalization:allow},key);
+  const receipt=await send();
+  expect(await send()).toEqual(receipt);
+  return receipt;
+ }
+ await on(false);await submit(true);
+ await on(true);await submit(false);
+ expect(calls).toHaveLength(0);
+ const first=await submit(true) as any;
+ expect(await infra.db.feedback_analysis.findUnique({where:{feedback_id:first.id}})).toMatchObject({classification:'temporary'});
+ expect(await submit(true)).toMatchObject({entry:{rating:4}});
+ expect(calls).toHaveLength(2);
+});

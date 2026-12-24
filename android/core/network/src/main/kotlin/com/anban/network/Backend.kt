@@ -248,16 +248,18 @@ class Backend(private val origin: String, private val store: Credentials) : Gate
             val file = bytes.toRequestBody(mime.toMediaType())
             val request = Request.Builder()
             if (target.str("mode") == "local") {
-                val body =
-                    MultipartBody.Builder()
-                        .setType(MultipartBody.FORM)
-                        .addFormDataPart("file_id", target.str("file_id"))
-                        .addFormDataPart("file", "image", file)
-                        .build()
-                request
-                    .url(url(CallSpec(postFilesUpload)))
-                    .header("Authorization", "Bearer ${session!!.access_token}")
-                    .post(body)
+                val dst = target.str("upload_url").toHttpUrl()
+                val endpoint = url(CallSpec(postFilesUpload))
+                require(dst.scheme == endpoint.scheme && dst.host == endpoint.host && dst.port == endpoint.port)
+                require(dst.encodedPath == endpoint.encodedPath && dst.fragment == null)
+                require(dst.username.isEmpty() && dst.password.isEmpty())
+                require(target.str("method") == "POST" && target.str("file_id").isNotBlank())
+                require(dst.queryParameterValues("file_id") == listOf(target.str("file_id")))
+                require(!dst.queryParameterValues("upload_token").singleOrNull().isNullOrBlank())
+                require(dst.querySize == 2)
+                val contentType = target.child("headers").str("Content-Type")
+                require(contentType == "application/octet-stream")
+                request.url(dst).post(bytes.toRequestBody(contentType.toMediaType()))
             } else {
                 val dst = target.str("upload_url").toHttpUrl()
                 require(dst.isHttps && target.str("mode") == "cos")

@@ -83,6 +83,7 @@ fun Chat(vm: ClientModel, go: (String) -> Unit, workspace: ChatWorkspace) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    TextButton({ go("memory") }) { Text("记忆", fontSize = 14.sp) }
                     TextButton({
                         topic = ""
                         manage = true
@@ -485,8 +486,13 @@ private val prompts =
         ),
         listOf(
             "想听首歌，换个心情" to Icons.Outlined.Headphones,
-            "陪我梳理一下今天的安排" to Icons.Outlined.Event,
+            "今天有什么日程？" to Icons.Outlined.Event,
             "给我一个画画的灵感" to Icons.Outlined.Palette,
+        ),
+        listOf(
+            "下节课前能做什么？" to Icons.Outlined.Spa,
+            "明天下午三点安排十分钟摄影" to Icons.Outlined.PhotoCamera,
+            "查一下我的成长统计" to Icons.Outlined.Event,
         ),
     )
 
@@ -592,16 +598,57 @@ private fun Block(block: Obj, active: Boolean, vm: ClientModel, go: (String) -> 
                     else -> "反馈邀请"
                 }
             )
-            val fields = data.child("fields")
+            when (data.str("operation")) {
+                "preview_delete_event" -> Hint("确认后将删除下方日程。")
+                "preview_update_event" -> Hint("左侧为原安排，右侧为修改后的安排。")
+                "preview_create_event" -> Hint("确认后加入个人日程。")
+                "preview_care_settings" -> Hint("关怀设置只保存勾选的项目。")
+                "preview_memory_update" -> Hint("确认后将保存为记忆，可在记忆管理中删除。")
+            }
+            val rawFields = data.child("fields")
+            val fields = rawFields.filterKeys { !it.startsWith("_") }
+            val metadata = rawFields.child("_preview")
+            val expiry = metadata.str("expires_at")
+            val until = remember(expiry) {
+                runCatching { java.time.Instant.parse(expiry).toEpochMilli() }.getOrDefault(0L)
+            }
+            var expired by remember(until) { mutableStateOf(until <= System.currentTimeMillis()) }
+            LaunchedEffect(until) {
+                if (!expired) delay((until - System.currentTimeMillis()).coerceAtLeast(0L))
+                expired = true
+            }
+            val conflicts = metadata["conflicts"] as? JsonArray
+            val blocked = !conflicts.isNullOrEmpty() && rawFields.child("allow_conflict").str("after") != "true"
+            if (metadata.isNotEmpty()) {
+                Hint(if (expired) "预览已过期，请重新发起" else "有效期至 ${previewTime(expiry)}")
+            }
+            conflicts?.filterIsInstance<Obj>()?.forEach {
+                Hint("时间冲突：${previewTime(it.str("start"))} 至 ${previewTime(it.str("end"))}")
+            }
             var selected by remember(block) { mutableStateOf(fields.keys.toSet()) }
             fields.forEach { (name, v) ->
                 val content =
-                    if (v is Obj) v.str("before") + " → " + v.str("after") else v.toString()
+                    if (v is Obj) previewValue(v["before"]) + " → " + previewValue(v["after"])
+                    else previewValue(v)
+                val label = when (name) {
+                    "profile.nickname" -> "昵称"
+                    "profile.bio" -> "简介"
+                    "quiet_start" -> "免打扰开始"
+                    "quiet_end" -> "免打扰结束"
+                    "daily_limit" -> "每日关怀上限"
+                    "enabled" -> "主动关怀"
+                    "event" -> "日程"
+                    "allow_conflict" -> "允许时间重叠"
+                    "proposal" -> "记忆内容"
+                    else -> name
+                }
                 if (kind == "profile_card")
-                    Toggle("$name  $content", name in selected) {
-                        selected = if (it) selected + name else selected - name
+                    Toggle("$label  $content", name in selected) {
+                        val keys = if (name in setOf("quiet_start", "quiet_end"))
+                            fields.keys.intersect(setOf("quiet_start", "quiet_end")) else setOf(name)
+                        selected = if (it) selected + keys else selected - keys
                     }
-                else Text("$name  $content")
+                else Text("$label  $content")
             }
             val operation = data.str("operation")
             val known =
@@ -623,13 +670,14 @@ private fun Block(block: Obj, active: Boolean, vm: ClientModel, go: (String) -> 
             val valid =
                 known &&
                     !decided &&
+                    !expired &&
                     active &&
                     id.isNotBlank() &&
                     version > 0 &&
                     data.str("preview_id").isNotBlank() &&
                     fields.isNotEmpty()
             if (valid) {
-                Confirm("确认变更", "仅提交本次核对的内容。", selected.isNotEmpty()) {
+                Confirm("确认变更", "仅提交本次核对的内容。", !blocked && selected.isNotEmpty()) {
                     vm.run {
                         val body = obj("version" to version)
                         send(
@@ -654,9 +702,42 @@ private fun Block(block: Obj, active: Boolean, vm: ClientModel, go: (String) -> 
             data["actions"]?.jsonArray?.forEach {
                 when (it.jsonPrimitive.content) {
                     "explore" -> Link("探索活动") { go("explore") }
-                    "schedule" -> Link("查看日程") { go("schedule") }
+                    "view_timetable", "schedule" -> Link("查看课表与日程") { go("schedule") }
+                    "view_health" -> Link("查看健康记录") { go("health") }
+                    "edit_profile" -> Link("个人资料") { go("profile") }
+                    "view_memory" -> Link("管理记忆") { go("memory") }
                 }
             }
         else -> Hint("暂不支持此消息")
+    }
+}
+
+private fun previewTime(value: String) =
+    runCatching {
+        java.time.Instant.parse(value)
+            .atZone(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z"))
+    }.getOrDefault(value)
+
+private fun previewValue(value: JsonElement?): String = when (value) {
+    null, JsonNull -> "无"
+    is JsonPrimitive -> when {
+        value.booleanOrNull != null && !value.isString -> if (value.boolean) "是" else "否"
+        else -> value.content
+    }
+    is JsonArray -> value.joinToString("、") { previewValue(it) }
+    is JsonObject -> value.entries.joinToString("，") { (key, item) ->
+        val label = when (key) {
+            "title" -> "名称"
+            "start" -> "开始"
+            "end" -> "结束"
+            "content" -> "内容"
+            "location" -> "地点"
+            "timezone" -> "时区"
+            "mute_care" -> "暂停关怀"
+            "category" -> "类别"
+            else -> key
+        }
+        "$label ${previewValue(item)}"
     }
 }

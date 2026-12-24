@@ -33,6 +33,34 @@ class BackendTest {
             }
         }
 
+    @Test
+    fun signedLocalUploadUsesOnlyRawBytesAndRejectsUntrustedTargets() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val api = Backend("http://localhost:${server.port}/", store)
+            api.restore()
+            server.enqueue(MockResponse().setResponseCode(200))
+            val target = obj(
+                "mode" to "local", "method" to "POST", "file_id" to "abc",
+                "upload_url" to "http://localhost:${server.port}/api/v1/files/upload?file_id=abc&upload_token=t",
+                "headers" to obj("Content-Type" to "application/octet-stream")
+            )
+            val bytes = byteArrayOf(0, 1, 2, -1)
+            api.upload(target, bytes, "image/png")
+            val sent = server.takeRequest()
+            assertEquals("/api/v1/files/upload?file_id=abc&upload_token=t", sent.path)
+            assertNull(sent.getHeader("Authorization"))
+            assertEquals("application/octet-stream", sent.getHeader("Content-Type"))
+            assertArrayEquals(bytes, sent.body.readByteArray())
+            for (bad in listOf(target.with("upload_url" to "https://invalid.example/upload"),
+                               target.with("file_id" to "other"), target.with("method" to "GET"))) {
+                assertTrue(runCatching { api.upload(bad, bytes, "image/png") }.exceptionOrNull() is IllegalArgumentException)
+            }
+            assertEquals(1, server.requestCount)
+        }
+        Unit
+    }
+
     private fun reply(body: Obj) =
         MockResponse()
             .setHeader("Content-Type", "application/json")

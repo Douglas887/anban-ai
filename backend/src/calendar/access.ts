@@ -20,12 +20,12 @@ export class CalendarAccess{
  async user<T>(id:string,fn:(tx:Tx)=>Promise<T>,actor?:Actor){
   return this.db.$transaction(async tx=>{await tx.$queryRaw`SELECT id FROM users WHERE id = ${id} FOR UPDATE`;if(actor)await this.verify(tx,actor);return fn(tx);},{isolationLevel:Prisma.TransactionIsolationLevel.ReadCommitted,timeout:30000});
  }
- async write(token:string,operation:string,key:string,input:unknown,fn:(tx:Tx,id:string)=>Promise<unknown>){
+ async write(token:string,operation:string,key:string,input:unknown,fn:(tx:Tx,id:string,actor:Actor)=>Promise<unknown>){
   const actor=await this.auth.authorize(token),digest=createHash('sha256').update(canonical(input)).digest('hex');
   try{return await this.user(actor.id,async tx=>{
    const old=await tx.idempotency_records.findUnique({where:{user_id_operation_idem_key:{user_id:actor.id,operation,idem_key:key}}});
    if(old){if(old.request_digest!==digest||+old.expires_at<=Date.now()||(old.result as any)?.deleted)throw new ApiError(409,90002,'幂等标识已使用或过期');return old.result;}
-   const result=json(await fn(tx,actor.id));await tx.idempotency_records.create({data:{id:randomUUID(),user_id:actor.id,operation,idem_key:key,request_digest:digest,result,expires_at:new Date(Date.now()+86400000)}});return result;
+   const result=json(await fn(tx,actor.id,actor));await tx.idempotency_records.create({data:{id:randomUUID(),user_id:actor.id,operation,idem_key:key,request_digest:digest,result,expires_at:new Date(Date.now()+86400000)}});return result;
   },actor);}catch(error){if(error instanceof Prisma.PrismaClientKnownRequestError&&error.code==='P2002')return conflict();throw error;}
  }
  async log(tx:Tx,user:string,kind:string,id:string,action:string,before:number|null,after:number,snapshotBefore?:unknown,snapshotAfter?:unknown){

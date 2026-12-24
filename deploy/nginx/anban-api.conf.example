@@ -1,0 +1,30 @@
+# Include in nginx's http context. Replace certificate paths before enabling.
+# Do not log query strings. Signed file links contain temporary credentials.
+log_format anban_api '$request_method $status $request_time $request_id';
+
+server {
+    listen 443 ssl;
+    server_name api.anbanhealth.top;
+    ssl_certificate     /etc/letsencrypt/live/api.anbanhealth.top/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api.anbanhealth.top/privkey.pem;
+    access_log /var/log/nginx/anban-api.log anban_api;
+
+    location ^~ /api/v1/ {
+        client_max_body_size 10m;
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Connection "";
+        proxy_set_header Accept-Encoding "";
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+    }
+
+    # No public AI service, API12 tool routes, databases or storage directories.
+    location / { return 404; }
+}

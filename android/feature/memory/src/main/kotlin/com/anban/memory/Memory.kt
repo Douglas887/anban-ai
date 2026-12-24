@@ -28,22 +28,37 @@ fun Memory(vm: ClientModel, go: (String) -> Unit) {
         MenuRow(Icons.Outlined.Forum, "回到陪伴", "试试下一次推荐") { go("chat") }
         Heading("等待确认")
         Load(vm, getMemoriesCandidates) { list ->
+            // Conflicts are resolved separately. They cannot be confirmed as a new memory.
+            val pending = list.rows().filter { it.str("target_id").isBlank() }
             if (list.rows().isEmpty()) Panel { EmptyLine(Icons.Outlined.DoneAll, "没有待确认的提议") }
-            list.rows().forEach { c ->
+            if (pending.size < list.rows().size) Hint("部分提议与已有记忆冲突，请在下方选择如何处理。")
+            pending.forEach { c ->
                 key(c.id, c.num("version")) {
                     val proposal = c.child("proposed")
                     var edited by remember { mutableStateOf(proposal.str("content")) }
-                    var short by remember { mutableStateOf(proposal.containsKey("valid_until")) }
+                    val originalExpiry = proposal.str("valid_until")
+                    var short by remember { mutableStateOf(originalExpiry.isNotBlank()) }
+                    var editedExpiry by remember { mutableStateOf(false) }
                     Panel(sage) {
                         Field("建议记住", edited) { edited = it }
-                        Toggle("仅保留 7 天", short) { short = it }
-                        Primary(if (short) "确认保存 7 天" else "确认长期保存", edited.isNotBlank()) {
+                        val preserve = originalExpiry.isNotBlank() && !editedExpiry
+                        Toggle(if (preserve) "保留至 $originalExpiry" else "仅保留 7 天", short) {
+                            editedExpiry = true
+                            short = it
+                        }
+                        val label = when {
+                            preserve -> "按原期限保存"
+                            short -> "确认保存 7 天"
+                            else -> "确认长期保存"
+                        }
+                        Primary(label, edited.isNotBlank() && edited.length <= 2000) {
                             vm.run {
                                 send(
                                     postMemoriesCandidatesIdConfirm,
                                     c.id,
                                     obj(
-                                        "entry" to entry(edited, short, proposal.str("category")),
+                                        "entry" to if (preserve) proposal.with("content" to edited)
+                                            else entry(edited, short, proposal.str("category")),
                                         "version" to c.num("version"),
                                     ),
                                 )
@@ -66,13 +81,15 @@ fun Memory(vm: ClientModel, go: (String) -> Unit) {
             list.rows().forEach { c ->
                 Panel(honey) {
                     Heading("记忆冲突")
-                    Text(c.child("existing").str("content"))
-                    Text(c.child("candidate").child("proposed").str("content"))
-                    var merged by remember(c.id) { mutableStateOf("") }
+                    Text("已有记忆：" + c.child("existing").str("content"))
+                    val proposal = c.child("candidate").child("proposed")
+                    Text("本次提议：" + proposal.str("content"))
+                    Hint("替换或合并后的期限：" + proposal.str("valid_until").ifBlank { "长期" })
+                    var merged by remember(c.id, c.num("version")) { mutableStateOf("") }
                     Field("合并后的内容", merged) { merged = it }
                     mapOf("replace" to "替换", "merge" to "合并", "keep" to "保留原文", "defer" to "暂缓")
                         .forEach { (choice, label) ->
-                            Confirm(label, "按此选择处理冲突？", choice != "merge" || merged.isNotBlank()) {
+                            Confirm(label, "按此选择处理冲突？", choice != "merge" || (merged.isNotBlank() && merged.length <= 2000)) {
                                 vm.run {
                                     val body =
                                         obj("version" to c.num("version"), "choice" to choice)

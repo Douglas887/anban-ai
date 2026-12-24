@@ -6,8 +6,8 @@ import {ApiError} from '../auth/store';
 import {ChatService} from './service';
 import {applyEvent,emptyOutput,Block,outputText} from './protocol';
 import {json} from './access';
-export type ChatContext={attempt?:number;feedback?:unknown[];memories?:MemoryView[];task_id:string;now:string;timezone:string;history:{role:string;text:string}[];input:{role:'user';text:string};images?:{url:string;expires_at:string}[]};
-export interface ChatProvider{images?:boolean;generate(context:ChatContext,signal:AbortSignal):AsyncIterable<unknown>;}
+export type ChatContext={prior?:{seq:number;role:string;text:string}[];attempt?:number;feedback?:unknown[];memories?:MemoryView[];task_id:string;now:string;timezone:string;history:{role:string;text:string}[];input:{role:'user';text:string};images?:{url:string;expires_at:string}[]};
+export interface ChatProvider{summaries?:boolean;images?:boolean;generate(context:ChatContext,signal:AbortSignal):AsyncIterable<unknown>;}
 export class GenerationRunner{
  readonly queue:Queue;private worker:Worker;private closing=false;private active=new Map<string,AbortController>();private shutdown?:Promise<void>;
  constructor(private chat:ChatService,private provider?:ChatProvider){
@@ -39,17 +39,19 @@ export class GenerationRunner{
     const cutoff=[memoryUser?.memory_forget_before,memoryUser?.feedback_forget_before].filter((d):d is Date=>!!d).sort((a,b)=>+b-+a)[0];
     const next=task.attempt+1;await tx.ai_generation_tasks.update({where:{id},data:{...(feedback?{feedback_version:feedback.version,feedback_enabled:feedback.enabled}:{}),...(memory?{memory_version:memory.version,memory_valid_until:memory.valid_until}:{}),state:'running',attempt:next,lease_until:new Date(Date.now()+130000)}});
     await this.chat.emit(tx,id,'start',{generation_id:id});
-    const prompts=await tx.messages.findMany({where:{conversation_id:task.conversation_id,deleted_at:null,...(cutoff?{created_at:{gt:cutoff}}:{}),sender:'user',seq:{lt:task.input.seq}},orderBy:{seq:'desc'},take:15});
+    const prompts=await tx.messages.findMany({where:{conversation_id:task.conversation_id,deleted_at:null,...(cutoff?{created_at:{gt:cutoff}}:{}),sender:'user',seq:{lt:task.input.seq}},orderBy:{seq:'desc'},take:this.provider?.summaries?30:15});
     const answers=await tx.messages.findMany({where:{parent_message_id:{in:prompts.map(p=>p.id)},is_selected:true,status:'completed',deleted_at:null},include:{generation:true}});
     const historyRows:{seq:number;role:string;text:string;refs:string[]}[]=[];
     for(const p of prompts){historyRows.push({seq:p.seq,role:'user',text:p.body??'',refs:[]});const answer=answers.find(a=>a.parent_message_id===p.id&&(!memory||a.generation?.memory_version===memory.version)&&(!feedback||a.generation?.feedback_version===feedback.version));if(answer&&await this.chat.careRefsValid(tx,user,answer.generation?.care_refs))historyRows.push({seq:answer.seq,role:'assistant',text:answer.body??'',refs:(answer.generation?.care_refs as string[]|null)??[]});}
     if(this.chat.care){for(const m of await tx.messages.findMany({where:{conversation_id:task.conversation_id,kind:'care',status:'completed',deleted_at:null,seq:{lt:task.input.seq},...(cutoff?{created_at:{gt:cutoff}}:{})},include:{notifications:true},orderBy:{seq:'desc'},take:15})){const ref=m.notifications[0]?.care_task_id;if(ref&&await this.chat.care.verifyDelivery(tx,user,ref))historyRows.push({seq:m.seq,role:'assistant',text:m.body??'',refs:[ref]});}}
-    const bounded=historyRows.sort((a,b)=>a.seq-b.seq).slice(-30),careRefs=[...new Set(bounded.flatMap(r=>r.refs))];
+    const bounded=historyRows.sort((a,b)=>a.seq-b.seq).slice(this.provider?.summaries?-60:-30),careRefs=[...new Set(bounded.flatMap(r=>r.refs))];
     await tx.ai_generation_tasks.update({where:{id},data:{care_refs:json(careRefs)}});
-    const history=bounded.map(({role,text})=>({role,text}));
+    // Older turns obey the same cutoff, owner, version and care checks. Never persist summaries.
+    const prior=bounded.slice(0,-30).map(({seq,role,text})=>({seq,role,text}));
+    const history=bounded.slice(-30).map(({role,text})=>({role,text}));
     const attachments=await tx.message_attachments.findMany({where:{message_id:task.input.id},orderBy:{position:'asc'}});await this.chat.attachments(tx,user,attachments.map(a=>a.file_id));
     const settings=await tx.user_settings.findUnique({where:{user_id:user}});
-    return {attempt:next,actor:{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id},fileIds:attachments.map(a=>a.file_id),context:{attempt:next,...(feedback?{feedback:feedback.records}:{}),...(memory?{memories:memory.memories}:{}),task_id:id,now:this.chat.clock().toISOString(),timezone:settings?.timezone??'Asia/Shanghai',history,input:{role:'user' as const,text:task.input.body??''}}};
+    return {attempt:next,actor:{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id},fileIds:attachments.map(a=>a.file_id),context:{attempt:next,...(prior.length?{prior}:{}),...(feedback?{feedback:feedback.records}:{}),...(memory?{memories:memory.memories}:{}),task_id:id,now:this.chat.clock().toISOString(),timezone:settings?.timezone??'Asia/Shanghai',history,input:{role:'user' as const,text:task.input.body??''}}};
    });
    if(!claim){if(job&&lockToken){await job.moveToDelayed(Date.now()+100,lockToken);throw new DelayedError();}return;}attempt=claim.attempt;this.active.set(id,controller);
    let checking=false;heartbeat=setInterval(()=>{if(checking)return;checking=true;void this.chat.access.user(user,async tx=>{
@@ -108,7 +110,13 @@ export class GenerationRunner{
      if(!output.blocks.length)throw new ApiError(422,20003,'生成未返回有效内容');
      for(const card of cards)await this.chat.emit(tx,id,card.event,card.payload);
      await this.chat.finish(tx,user,id,'completed',undefined,output.blocks);
-    });done=true;}
+    });done=true;
+    if(this.chat.memoryJobs){
+     if(heartbeat)clearInterval(heartbeat);
+     try{await this.chat.suggestMemories(user,id,AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]));}
+     catch{if(!controller.signal.aborted)console.warn('Memory suggestions unavailable');}
+    }
+   }
     else await this.chat.access.user(user,async tx=>{
      const task=await this.chat.rawTask(tx,user,id);if(task.state!=='running'||task.attempt!==attempt){controller.abort();return;}
      await this.chat.verifyTask(tx,user,task);await tx.messages.update({where:{generation_task_id:id},data:{body:outputText(output.blocks),blocks:json(output.blocks)}});await this.chat.emit(tx,id,event.event,event.payload);

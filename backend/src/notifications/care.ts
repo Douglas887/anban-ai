@@ -85,7 +85,8 @@ export class CareService {
             throw new ApiError(409, 90002, 'busy');
         const memory = await this.memory.snapshot(tx, task.user_id), feedback = await this.feedback.snapshot(tx, task.user_id), main = await tx.conversations.findUnique({ where: { main_owner_id: task.user_id } }), schedule = await tx.schedule_change_logs.count({ where: { user_id: task.user_id } });
         const proof = { settings: hash(s), rule: hash(rule), source: hash(source), memory_version: memory.version, memory_until: memory.valid_until?.toISOString() ?? null, feedback_version: feedback.version, feedback_enabled: feedback.enabled, schedule, main: main ? { id: main.id, epoch: main.content_epoch } : null };
-        return { proof, context: { task_id: task.id, now: now.toISOString(), timezone: s.timezone, tools: [], source, memories: memory.memories, feedback: feedback.records } };
+        const scene = await this.calendar.currentSceneInTransaction(tx, task.user_id);
+        return { proof, context: { user: task.user_id, scene, task_id: task.id, now: now.toISOString(), timezone: s.timezone, tools: [], source, memories: memory.memories, feedback: feedback.records } };
     }
     // Read-only proof check: safe to call from Memory.sourceValid without recursively sweeping memory.
     async verifyDelivery(tx: Tx, user: string, id: string, receipt?:{memory_version?:number;care_settings_digest?:string;schedule_count?:number}) {
@@ -183,6 +184,21 @@ export class CareService {
                 });
                 return;
             }
+            // Recheck consent, schedules and activity version before a second provider call.
+            const allowed = await this.access.user(task.user_id, async tx => {
+                const current = await tx.care_tasks.findUniqueOrThrow({ where: { id } });
+                if (current.lease_key !== lease) return false;
+                try {
+                    const snap = await this.snapshot(tx, current);
+                    if (canonical(snap.proof) === canonical(prepared.proof)) return true;
+                } catch (error) {
+                    if (!(error instanceof ApiError)) throw error;
+                }
+                await tx.care_tasks.update({ where: { id }, data: { status: 'cancelled', lease_key: null, lease_until: null } });
+                await this.log(tx, id, 'rules', 'skip', 'invalidated');
+                return false;
+            });
+            if (!allowed) return;
             const output = outputSchema.safeParse(await this.call(signal => this.provider!.generate(prepared.context, decision.reason_code, signal)));
             if (!output.success)
                 throw new ApiError(502, 20003, 'Invalid care content');

@@ -19,6 +19,41 @@ const terminalStates=['completed','failed','cancelled'];
 export class ChatService{
  private toolSweepCursor?:string;
  toolCards?:ToolCards;
+ memoryJobs?:Pick<import('../ai/jobs').AiJobs,'extract'|'conflicts'>;
+ // The generation is already complete. Optional suggestions must never change its terminal state.
+ async suggestMemories(user:string,id:string,signal:AbortSignal){
+  const jobs=this.memoryJobs,memory=this.memory;
+  if(!jobs||!memory)return;
+  const source=await this.access.user(user,async tx=>{
+   const task=await this.rawTask(tx,user,id);
+   if(task.state!=='completed'||!task.result?.is_selected||!task.input.body?.trim()||
+      task.memory_version===null||await tx.message_attachments.count({where:{message_id:task.input.id}})||
+      await tx.message_actions.count({where:{message_id:task.result.id}}))return;
+   await this.verifyTask(tx,user,task);
+   const snapshot=await memory.snapshot(tx,user);
+   if(snapshot.version!==task.memory_version)return;
+   return {actor:{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id},
+    timezone:(await tx.user_settings.findUnique({where:{user_id:user}}))?.timezone??'Asia/Shanghai',
+    text:task.input.body,result:task.result.id,source_version:task.result.version,snapshot};
+  });
+  if(!source)return;
+  const {actor,timezone,text,result,source_version,snapshot}=source;
+  const entries=await jobs.extract(user,timezone,text,snapshot.memories,signal);
+  for(const entry of entries){
+   signal.throwIfAborted();
+   await this.access.user(user,async tx=>{
+    const current=await this.rawTask(tx,user,id);
+    if(!current.result?.is_selected||current.result.version!==source_version)return changed();
+    await this.verifyTask(tx,user,current);
+   });
+   const matches=await jobs.conflicts(user,timezone,entry,snapshot.memories,signal);
+   // A single conflict can be presented by API07. Never pick an arbitrary target.
+   if(matches.length>1)continue;
+   await memory.proposeForMessage(actor,result,{
+    proposal_key:randomUUID(),source_version,entry,...matches[0]
+   },snapshot);
+  }
+ }
  toolScopeGuard?: (tx:Tx,user:string,task:Awaited<ReturnType<ChatService["rawTask"]>>)=>Promise<unknown>;
  readonly access:ChatAccess;
  readonly runner:GenerationRunner;

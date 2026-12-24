@@ -450,6 +450,7 @@ async def _existing(
     now: datetime,
     grant: TaskGrant,
     tools: ToolsClient | None,
+    for_preview: bool,
 ) -> dict:
     day, selector = _date(target, now.date())
     clock = CLOCK.search(selector)
@@ -489,6 +490,8 @@ async def _existing(
         raise Clarify("原日程与当前时区不同，请确认原日程当地的日期和时间。")
     scope = _scope(target, "repeat" in data)
     result = dict(operation=operation, event_id=row["id"], scope=scope)
+    if for_preview:
+        result.update(version=row["version"], occurrence_date=day.isoformat())
     if operation == "update":
         if not edits:
             raise Clarify("请说明要修改哪一项和新的内容。")
@@ -499,7 +502,8 @@ async def _existing(
 
 
 async def parse_schedule(
-    context: dict, text: str, grant: TaskGrant, tools: ToolsClient | None
+    context: dict, text: str, grant: TaskGrant, tools: ToolsClient | None,
+    *, for_preview: bool = False,
 ) -> dict:
     text = normalize("NFKC", text).strip()
     if not text:
@@ -529,7 +533,8 @@ async def parse_schedule(
             result = {"operation": "create", "draft": _create(text, now)}
         else:
             result = await _existing(
-                target, operation, edits, now, grant, tools if READ in context["tools"] else None
+                target, operation, edits, now, grant, tools if READ in context["tools"] else None,
+                for_preview,
             )
         if "draft" in result:
             _validate(result["draft"], now)

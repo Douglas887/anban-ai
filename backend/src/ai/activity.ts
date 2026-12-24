@@ -30,7 +30,7 @@ export class AiActivityProvider implements ActivityProvider {
   // Supply the catalog directly. This task grants no access to API12 or raw feedback.
   const task_id=randomUUID(),signal=AbortSignal.timeout(110000);
   const body={
-   context:{task_id,now:new Date().toISOString(),timezone:'Asia/Shanghai',tools:[],
+   context:{task_id,now:new Date().toISOString(),timezone:(await this.db.user_settings.findUnique({where:{user_id:context.userId}}))?.timezone??'Asia/Shanghai',tools:[],
     ...(filters.interests===undefined&&interests.length?{preferences:interests}:{})},
    filters,templates,
   };

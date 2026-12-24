@@ -368,7 +368,7 @@ async def dispatch(
             grant.check_range(query.arguments)
             if query.name == "get_health_baselines" and grant.start_date:
                 day = date.fromisoformat(query.arguments["date"])
-                if (day - grant.start_date).days < 7:
+                if (day - grant.start_date).days < 30:
                     raise denied()
         except ServiceError:
             if not query.ranking_only:

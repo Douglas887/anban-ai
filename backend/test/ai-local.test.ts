@@ -7,7 +7,7 @@ import {localSettings} from '../src/ai/local';
 const config=readAiConfig({AI_SERVICE_ENABLED:'true',AI_SERVICE_URL:'http://127.0.0.1:8100',
  AI_ALLOW_LOOPBACK_HTTP:'true',AI_TASK_SECRET:'t'.repeat(40),AI_SERVICE_SECRET:'s'.repeat(40)})!;
 const row={id:'photo1',title:'光影',category_id:'photography',instructions:'找光影',duration_min:5,constraints:{}};
-const db:any={user_interests:{findMany:async()=>[]},activity_templates:{findMany:async()=>[row,{...row,duration_min:9}]}};
+const db:any={user_settings:{findUnique:async()=>({timezone:'Asia/Tokyo'})},user_interests:{findMany:async()=>[]},activity_templates:{findMany:async()=>[row,{...row,duration_min:9}]}};
 const context={userId:'user1',feedback:[{text:'private'}]};
 const item={title:'光影',category_id:'photography',instructions:'找光影',duration_minutes:5,rationale:'五分钟',direction:'familiar'};
 const reply=(data:unknown)=>Response.json({code:0,request_id:'r',message:'success',data});
@@ -24,6 +24,7 @@ it('sends a task grant without tools and maps verified API11 templates to catalo
   expect(url).toBe(config.url+'/internal/v1/activities/recommend');
   const body=JSON.parse(String(init?.body)),headers=new Headers(init?.headers);
   expect(body.templates).toHaveLength(1);
+  expect(body.context.timezone).toBe('Asia/Tokyo');
   expect(JSON.stringify(body)).not.toMatch(/user1|private/);
   const verify=(s:string,k:string)=>jwtVerify(s,new TextEncoder().encode(k));
   expect((await verify(headers.get('X-Task-Grant')!,config.taskSecret)).payload)
@@ -49,4 +50,28 @@ it('local AI only runs on separate loopback ports and never inherits app credent
  expect(env).not.toHaveProperty('JWT_SECRET');
  expect(()=>localSettings({...config,url:'https://example.com'},3000)).toThrow();
  expect(()=>localSettings(config,8100)).toThrow();
+});
+
+import {AiJobs} from '../src/ai/jobs';
+it('uses tool-free jobs and never passes session identity, storage or object keys to AI',async()=>{
+ const seen:string[]=[];
+ const jobs=new AiJobs(config,async(url,init)=>{
+  const body=JSON.parse(String(init?.body));
+  expect(body.context.tools).toEqual([]);
+  expect(JSON.stringify(body)).not.toMatch(/secret-path|session-private|user-private/);
+  const token=new Headers(init?.headers).get('X-Task-Grant')!;
+  const {payload}=await jwtVerify(token,new TextEncoder().encode(config.taskSecret));
+  expect(payload).toMatchObject({task_id:body.context.task_id,tools:[],sub:'user-private'});
+  seen.push(String(url));
+  return reply(body.feedback?{class:'temporary'}:{courses:[],issues:[]});
+ });
+ const actor={id:'user-private',sessionId:'session-private',version:1};
+ const feedback={id:'f',entry:{rating:3,allow_personalization:true},version:1,outcome:'completed',recommendation_id:'r'};
+ await jobs.analyze(feedback,actor.id);
+ const ctx={user:actor.id,timezone:'Asia/Shanghai',scene:{scene:'free_time',muted:false},source:'secret-path'};
+ await jobs.evaluate(ctx,'action_due');
+ await jobs.generate(ctx,'action_follow_up');
+ const r=jobs.timetable(async()=>({url:'https://files.test/a',expires_at:new Date(Date.now()+60000).toISOString()}));
+ await r.recognize({actor,user_id:actor.id,semester_version:1,semester_id:'s',semester:{timezone:'Asia/Shanghai'},courses:[],files:[{id:'f',object_key:'secret-path'}]} as any,new AbortController().signal);
+ expect(seen).toEqual(['feedback/analyze','care/evaluate','care/generate','timetable/recognize'].map(p=>config.url+'/internal/v1/'+p));
 });

@@ -905,6 +905,18 @@ components:
           type: array
           items: {$ref: '#/components/schemas/Turn'}
         summary: {type: string}
+        semester_id:
+          type: string
+          minLength: 1
+          description: 仅在获准查询指定日期且只有一个匹配学期时，由业务后端提供。
+        activity_reference:
+          type: object
+          additionalProperties: false
+          description: 仅用于上一轮唯一推荐的排期预览，不从用户文字或模型输出提取 ID。
+          properties:
+            id: {type: string, minLength: 1}
+            minutes: {type: integer, minimum: 1, maximum: 10080}
+          required: [id, minutes]
         input: {$ref: '#/components/schemas/Turn'}
       required:
         - context

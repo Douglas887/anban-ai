@@ -540,7 +540,7 @@ async def test_compare_with_authorized_baselines(routed, body):
     run, requests, models, results, _ = routed
     body["context"]["health"] = sleep_record()
     results[BASELINES] = [baseline(7, 437), baseline(30, 457, valid_days=19)]
-    frames = await run("昨晚睡眠时长和平时比如何？", metrics=["sleep_duration"])
+    frames = await run("昨晚睡眠时长和平时比如何？", metrics=["sleep_duration"], start_date="2026-11-16")
     assert [r.method for r in requests] == ["GET", "POST"]
     assert json.loads(requests[1].content)["arguments"] == {
         "date": "2026-12-16",
@@ -556,10 +556,11 @@ async def test_compare_with_authorized_baselines(routed, body):
     assert "437" not in frames[-2][1]["data"]["text"]
 
 
-async def test_no_baseline_request_when_prior_days_outside_grant(routed, body):
+@pytest.mark.parametrize("start", ["2026-12-09", "2026-11-17", "2026-12-15"])
+async def test_no_baseline_request_when_prior_days_outside_grant(routed, body, start):
     run, requests, models, _, _ = routed
     body["context"]["health"] = sleep_record()
-    await run("今天睡眠时长和平时比如何", metrics=["sleep_duration"], start_date="2026-12-15")
+    await run("今天睡眠时长和平时比如何", metrics=["sleep_duration"], start_date=start)
     assert not requests
     assert "超出授权范围" in str(models)
 

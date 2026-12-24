@@ -48,11 +48,15 @@ def discovery_data(
                 "image_understanding": chat_images_enabled,
                 "tool_calling": enabled and tools_enabled,
                 "memory_extraction": enabled,
+                "chat_references": enabled and tools_enabled,
                 "timetable_recognition": timetable_enabled,
             },
             "max_images": MAX_IMAGES if timetable_enabled or chat_images_enabled else 0,
             "max_context_tokens": MAX_CONTEXT_TOKENS if enabled else 1,
-            "block_types": (["text", "activity_card"] if tools_enabled else ["text"])
+            "block_types": (
+                ["text", "suggested_actions"]
+                + (["activity_card", "schedule_card", "profile_card", "memory_card"] if tools_enabled else [])
+            )
             if enabled
             else [],
         },

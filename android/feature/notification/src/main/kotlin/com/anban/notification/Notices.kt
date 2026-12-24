@@ -122,23 +122,29 @@ fun Notices(vm: ClientModel, go: (String) -> Unit) {
             Load(vm, getCareSettings) { r ->
                 val s = r.obj()
                 var enabled by remember(s) { mutableStateOf(s.flag("enabled")) }
+                val existing = (s["types"] as? JsonArray).orEmpty().map { it.jsonPrimitive.content }.toSet()
+                var followUp by remember(s) { mutableStateOf("action_due" in existing) }
                 var limit by remember(s) { mutableStateOf(s.str("daily_limit")) }
                 var gap by remember(s) { mutableStateOf(s.str("min_gap_min")) }
                 var start by remember(s) { mutableStateOf(s.str("quiet_start")) }
                 var end by remember(s) { mutableStateOf(s.str("quiet_end")) }
                 Panel {
                     Toggle("接收主动关怀", enabled) { enabled = it }
+                    Toggle("行动预计结束时关怀", followUp) { followUp = it }
+                    Hint("需服务端开放该类型。暂停或完成行动会取消原提醒。")
                     Field("每天最多几次", limit) { limit = it }
                     Field("间隔分钟", gap) { gap = it }
                     Field("免打扰开始 HH:mm", start) { start = it }
                     Field("免打扰结束 HH:mm", end) { end = it }
-                    Primary("保存设置", start.isBlank() == end.isBlank()) {
+                    Primary("保存设置", start.isBlank() == end.isBlank() &&
+                        (limit.toIntOrNull() ?: -1) >= 0 && (gap.toIntOrNull() ?: -1) >= 0) {
                         vm.run {
                             send(
                                 patchCareSettings,
                                 body =
                                     obj(
                                         "enabled" to enabled,
+                                        "types" to (if (followUp) existing + "action_due" else existing - "action_due"),
                                         "daily_limit" to limit.toInt(),
                                         "min_gap_min" to gap.toInt(),
                                         "quiet_start" to start.ifBlank { null },

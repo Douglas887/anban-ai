@@ -21,13 +21,18 @@ type Frame = [string, unknown];
 const text: Frame = ['block', {block_id: 't', type: 'text', data: {text: '你好'}}];
 const start: Frame = ['start', {generation_id: 'task'}];
 const done: Frame = ['done', {generation_id: 'task'}];
-function fixture(frames: Frame[], options: {scope?: TaskScope; calling?: boolean; blocks?: string[]} = {}) {
+function fixture(frames: Frame[], options: {summary?: boolean; vision?: boolean; scope?: TaskScope; calling?: boolean; blocks?: string[]} = {}) {
   let post: RequestInit | undefined;
   const provider = new AiChatProvider(config, async () => ({
     sub: 'internal-user', task_id: 'task', grant_version: 1,
     expires_at: Date.now() + 60000, ...(options.scope ? {scope: options.scope} : {}),
   }), async (url, init) => {
     const path = String(url);
+    if(path.endsWith('/chat/summary')){
+      const body=JSON.parse(String(init?.body));
+      expect(body).toMatchObject({context:{tools:[]},from_seq:1,to_seq:2,turns:[{role:'user',text:'first'},{role:'assistant',text:'second'}]});
+      return Response.json({code:0,message:'ok',request_id:'r',data:{summary:'old turns'}});
+    }
     if (path.endsWith('/chat')) {
       post = init;
       return new Response(frames.map(([event, data], i) =>
@@ -37,10 +42,10 @@ function fixture(frames: Frame[], options: {scope?: TaskScope; calling?: boolean
     return Response.json({code: 0, message: 'success', request_id: 'test', data:
       path.endsWith('/health') ? {status: 'ready'} : path.endsWith('/version') ?
         {protocol_version: '1.0', service_version: 'test'} : {
-          protocol_version: '1.0', capabilities: {text_chat: true, streaming: true, tool_calling: options.calling ?? true},
-          max_images: 0, max_context_tokens: 32768, block_types: options.blocks ?? ['text'],
+          protocol_version: '1.0', capabilities: {text_chat: true, streaming: true, image_understanding: options.vision ?? false, tool_calling: options.calling ?? true},
+          max_images: options.vision ? 1 : 0, max_context_tokens: 32768, block_types: options.blocks ?? ['text'],
         }});
-  });
+  },options.summary);
   async function collect(value = context) {
     const result: unknown[] = [];
     for await (const event of provider.generate(value, new AbortController().signal)) result.push(event);
@@ -156,4 +161,27 @@ it('strips unsupported advertised card data before the backend safe fallback', a
     scope, blocks: ['text', 'activity_card'],
   });
   expect(await f.collect()).toEqual([{type: 'block', block_id: 'a', block_type: 'activity_card', data: {}}, {type: 'done'}]);
+});
+
+it('sends current signed images only with negotiated vision and a valid lifetime', async () => {
+ const image={url:'https://files.test/api/v1/files/1/content?token=test',expires_at:new Date(Date.now()+300000).toISOString()};
+ const input={...context,images:[image]};
+ const f=fixture([start,text,done],{vision:true});
+ await f.collect(input);
+ expect(JSON.parse(String(f.request().body)).input.images).toEqual([image]);
+ for(const images of [[image,image],[{...image,expires_at:new Date(0).toISOString()}],[{...image,url:'http://files.test/a'}]]){
+  const bad=fixture([start,text,done],{vision:true});
+  await expect(bad.collect({...input,images})).rejects.toMatchObject({code:20001});
+  expect(bad.request()).toBeUndefined();
+ }
+ await expect(fixture([start,text,done]).collect(input)).rejects.toMatchObject({code:20001});
+});
+
+it('summarizes only authorized older turns, retains recent history and does not reuse the summary',async()=>{
+ const f=fixture([start,text,done],{summary:true});
+ const prior=[{seq:1,role:'user',text:'first'},{seq:2,role:'assistant',text:'second'}];
+ await f.collect({...context,prior} as typeof context);
+ expect(JSON.parse(String(f.request().body))).toMatchObject({history:[],summary:'old turns'});
+ await f.collect(context);
+ expect(JSON.parse(String(f.request().body))).not.toHaveProperty('summary');
 });

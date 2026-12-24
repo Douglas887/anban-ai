@@ -17,3 +17,22 @@ afterAll(async()=>{release?.();await app?.close();await infra?.close();});
 it('uses only confirmed active memories across conversations',async()=>{await call('/memories','POST',{category:'跨会话',content:'confirmed-secret'});const actor=await auth.authorize(token);await infra.db.user_memories.create({data:{id:randomUUID(),user_id:actor.id,category:'到期',content:'expired-secret',status:'active',source:'manual',confirmed_at:now,valid_until:new Date(+now-1000)}});const task=(await call('/conversations/'+topic+'/messages','POST',{text:'normal',mode:'queue'})).body.data;expect((await terminal(task.id)).state).toBe('completed');const context=contexts.find(c=>c.task_id===task.id);expect(context.memories?.map((m:any)=>m.content)).toEqual(['confirmed-secret']);expect(JSON.stringify(context)).not.toContain('expired-secret');});
 for(const change of ['revision','expiry','heartbeat'])it('blocks late private fragments after memory '+change,async()=>{await call('/memories','POST',{category:'guard',content:'protected',valid_until:new Date(+now+5000).toISOString()});const ready=new Promise<void>(r=>entered=r),task=(await call('/conversations/'+topic+'/messages','POST',{text:'gate',mode:'queue'})).body.data;await ready;entered=undefined;if(change==='revision'||change==='heartbeat')await call('/memories','POST',{category:'changed',content:'changed'});else now=new Date(+now+6000);if(change==='heartbeat')await new Promise(r=>setTimeout(r,1500));release?.();const done=await terminal(task.id);expect(done.state).toBe('failed');expect(done.error_code).toBe(16001);expect(done.result.text??'').not.toContain('late-private');});
 it('does not reuse private history after its memory is deleted',async()=>{const m=(await call('/memories','POST',{category:'forget',content:'old-private-memory'})).body.data;const first=(await call('/conversations/'+topic+'/messages','POST',{text:'old-private-prompt',mode:'queue'})).body.data;await terminal(first.id);await call('/memories/'+m.id+'?version=1','DELETE');now=new Date(+now+1000);const second=(await call('/conversations/'+topic+'/messages','POST',{text:'fresh-question',mode:'queue'})).body.data;await terminal(second.id);const context=contexts.find(c=>c.task_id===second.id);expect(JSON.stringify(context.history)).not.toContain('old-private-prompt');expect(JSON.stringify(context.history)).not.toContain('late-private');});
+it.each([-8000,0,8000])('filters history but retains new turns with clock offset %i',async offset=>{
+ const before=now;
+ try{
+  now=new Date(Date.now()+offset);
+  const id=(await call('/conversations','POST',{title:'boundary'})).body.data.id;
+  async function ask(text:string){
+   const task=(await call('/conversations/'+id+'/messages','POST',{text,mode:'queue'})).body.data;
+   expect((await terminal(task.id)).state).toBe('completed');
+   return JSON.stringify(contexts.find(c=>c.task_id===task.id).history);
+  }
+  const m=(await call('/memories','POST',{category:'forget',content:'secret'})).body.data;
+  await ask('before-cutoff');
+  expect((await call('/memories/'+m.id+'?version=1','DELETE')).status).toBe(200);
+  expect(await ask('after-cutoff')).not.toContain('before-cutoff');
+  const history=await ask('follow-up');
+  expect(history).toContain('after-cutoff');
+  expect(history).not.toContain('before-cutoff');
+ }finally{now=before;}
+});
