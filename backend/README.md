@@ -214,9 +214,26 @@ Care与API02共享user_settings；默认关闭、类型空、每日3次、最小
 
 API10最终83项默认测试、187项隔离集成测试，共270项全部通过，保留原232项。构建、Prisma validate/generate、十迁移重复部署及实际schema diff通过；71模型、前九迁移及原依赖核对一致。回归覆盖通知归属/已读/删除、共享配置、SQL整体回滚、并发额度、真实队列恢复、密文/预览/会话/代次、发送租约和第三次尝试终态、关怀直接/继承上下文及候选记忆来源、关闭时等待恢复任务，以及注册返回绑定ID、重复ID稳定和HTTP解绑。重要问题均经失败后修复及独立只读复核，无剩余Critical/Important。537处OpenAPI内部引用、362个示例、146处本地链接有效，随机测试MySQL/Redis容器及匿名卷已清理；不代表真实模型、触发源、推送或App联调已完成。
 
-## API11 纯文字 AI 服务桥接
+## API11 真实对话与活动推荐
 
-[实施计划](../docs/superpowers/plans/2026-12-21-ai-bridge.md)限定本轮为三个发现GET与POST /internal/v1/chat的出站适配，复用API06公开入口、持久任务、队列和SSE重放，不增加业务表或公开AI代理接口。图片理解、业务卡片、工具调用、摘要、记忆提取、反馈分析、活动推荐及关怀端点均不在本轮接线范围。
+### 本机随后端启动
+
+先启动项目 MySQL 和 Redis，确认 `backend/.env` 指向本机安伴库。首次在 `ai/` 执行 `uv sync --locked`，配置 [模型供应商](../ai/README.md) 并启用 `AI_LLM_ENABLED=true`。模型密钥留在 `ai/.env`。在 `backend/` 安装依赖并执行 `npm run prisma:generate`、`npm run db:migrate`。活动卡需要第 11 份工具授权迁移和启用的模板。
+
+在本机 `backend/.env` 设置以下开关，另填三份独立随机密钥。前两份 `AI_SERVICE_SECRET`、`AI_TASK_SECRET` 与 AI 侧匹配，第三份 `AI_TOOLS_SERVICE_SECRET` 仅用于回调签名。每份至少 32 字节，与 App 的 `JWT_SECRET` 分开。不要提交本机配置。
+
+```dotenv
+AI_SERVICE_ENABLED=true
+AI_LOCAL_AUTOSTART=true
+AI_SERVICE_URL=http://127.0.0.1:8100
+AI_ALLOW_LOOPBACK_HTTP=true
+AI_TOOLS_ENABLED=true
+AI_CHAT_ACTIVITY_TEMPLATES_ENABLED=true
+```
+
+在 `backend/` 执行 `npm run start:dev`。使用编译版时先执行 `npm run build`，随后可用 `npm start`。两种方式都会启动同一工作区的 Python 服务，等待鉴权和能力检查成功后再监听后端端口。不要另开占用 8100 的进程。看到 `Local AI ready` 和 Nest 启动成功后即可使用。后端退出时本机 AI 进程随之退出。自动启动只支持本机 127.0.0.1，独立部署时关闭该选项并配置 HTTPS。
+
+登录后可在新会话发送“还有五分钟，想拍照”，核对 SSE 中的工具事件、活动卡和推荐 ID。活动页通过 `POST /api/v1/activities/recommendations` 提交 `{"description":"想拍照","available_minutes":5}` 验证独立推荐。带文字描述时后端将候选模板发往 API11，校验标题、分类、时长及唯一匹配，按库中模板和兴趣方向保存结果。只传结构化条件时仍走本地筛选。聊天自动授权仅覆盖公共模板查询，独立推荐使用无工具权限的任务凭证。
 
 ### 配置与启用
 
@@ -224,7 +241,7 @@ API10最终83项默认测试、187项隔离集成测试，共270项全部通过�
 
 | 配置 | 含义 |
 | --- | --- |
-| AI_SERVICE_ENABLED | 显式true后才装配文字提供者 |
+| AI_SERVICE_ENABLED | 显式 true 后装配文字对话和自然语言活动推荐 |
 | AI_SERVICE_URL | AI服务源站；外部必须HTTPS，不能包含账号、密码、查询或片段 |
 | AI_SERVICE_SECRET / AI_TASK_SECRET | 与AI服务分别一致的两份独立密钥，各至少32字节且不能相同，不复用JWT_SECRET或华为密钥 |
 | AI_ISSUER / AI_CALLER / AI_AUDIENCE | 默认anban-backend / anban-backend / anban-ai，与Python身份配置保持一致 |
@@ -266,7 +283,7 @@ npm run test:ai-interop
 | AI_TASK_SECRET、AI_ISSUER、AI_AUDIENCE | 沿用API11任务签发配置，独立于上述入站服务密钥 |
 | AI_SERVICE_ENABLED / HUAWEI_ENABLED | 继续false；工具实现不安装模型或真实健康读取驱动 |
 
-每个请求同时携带入站服务JWT和X-Task-Grant。AI端既有AI_TOOLS_BASE_URL和AI_TOOLS_SERVICE_TOKEN对应后端工具地址与已签发服务JWT，不是密钥原文或用户令牌；生产签发、续期和轮换由双方负责人接入。服务JWT使用自身exp，任务JWT最多120秒，受真实任务、attempt、当前会话和租约约束。
+每个请求同时携带入站服务 JWT 和 X-Task-Grant。本机自动启动时，后端向 AI 子进程传入回调地址及独立的 AI_TOOLS_SERVICE_SECRET，AI 为每个需要工具的任务签发有效期 120 秒的服务 JWT。独立部署仍支持 AI_TOOLS_SERVICE_TOKEN 预签凭证。任务 JWT 最多 120 秒，受真实任务、attempt、当前会话和租约约束。
 
 实际任务scope默认空。只有可信后端内部方法registerTaskGrant可登记真实running任务的不可变范围，没有公开授权入口，不从模型文本推断同意。工具调用最多100个唯一call_id；重复ID改变参数返回409，查询重试重读当前数据，预览重试不重复创建。出站Context.tools还与上游能力取交集；活动模板只读授权可按文末开关单独启用。
 

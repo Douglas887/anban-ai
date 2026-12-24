@@ -1,3 +1,4 @@
+import re
 from datetime import date
 from pathlib import Path
 from time import time
@@ -27,6 +28,11 @@ class Settings(BaseSettings):
     audience: str = "anban-ai"
     tools_base_url: str = ""
     tools_service_token: SecretStr = SecretStr("")
+    tools_service_secret: SecretStr = SecretStr("")
+    tools_allow_loopback_http: bool = False
+    tools_issuer: str = "anban-ai"
+    tools_caller: str = "anban-ai"
+    tools_audience: str = "anban-backend"
     timetable_model: str = ""
     timetable_image_hosts: str = ""
     chat_vision_model: str = ""
@@ -52,22 +58,48 @@ class Settings(BaseSettings):
         if not all(value.strip() for value in [self.issuer, self.caller, self.audience]):
             raise ValueError("服务身份配置不能为空")
         token = self.tools_service_token.get_secret_value()
-        if self.tools_base_url or token:
+        secret = self.tools_service_secret.get_secret_value()
+        if self.tools_base_url or token or secret:
             url = HttpUrl(self.tools_base_url)
+            local = self.tools_allow_loopback_http and re.fullmatch(
+                r"http://127\.0\.0\.1:[0-9]{1,5}/?", self.tools_base_url
+            )
             if (
-                url.scheme != "https"
+                (url.scheme != "https" and not local)
                 or url.username
                 or url.password
                 or url.query is not None
                 or url.fragment is not None
-                or not token
+                or bool(token) == bool(secret)
+                or secret in keys
+                or (secret and len(secret.strip().encode()) < 32)
+                or not all(
+                    v.strip() for v in (self.tools_issuer, self.tools_caller, self.tools_audience)
+                )
                 or token in keys
                 or not token.isascii()
                 or not token.isprintable()
                 or " " in token
             ):
-                raise ValueError("API12 需同时配置 HTTPS 服务地址和独立出站凭证")
+                raise ValueError("API12 需配置安全服务地址和唯一独立出站凭证")
         return self
+
+    def tools_token(self) -> str:
+        secret = self.tools_service_secret.get_secret_value()
+        if not secret:
+            return self.tools_service_token.get_secret_value()
+        now = int(time())
+        return jwt.encode(
+            {
+                "iss": self.tools_issuer,
+                "sub": self.tools_caller,
+                "aud": self.tools_audience,
+                "iat": now,
+                "exp": now + 120,
+            },
+            secret,
+            algorithm="HS256",
+        )
 
     def _decode(self, token: str, key: SecretStr) -> dict:
         return jwt.decode(

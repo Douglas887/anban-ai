@@ -4,6 +4,8 @@
 
 ## 本地启动
 
+如需通过后端同时启动真实对话和活动卡，参照[后端本机启动说明](../backend/README.md#本机随后端启动)。此时无需手动启动 Uvicorn。
+
 在仓库根目录打开 PowerShell。首次安装依赖并生成本机开发密钥，命令以独占方式创建 `ai/.env`。已有该文件时跳过生成命令。也可以参考 [.env.example](.env.example) 通过环境变量提供配置。
 
 ```powershell
@@ -685,11 +687,12 @@ uv run --locked python -m pytest -q tests/test_scheduling.py tests/test_care.py
 
 ## 可选的 API12 连接
 
-默认两个配置项均为空，意图识别和对话可以独立运行。需要联调时，在本机 `.env` 同时设置以下两项并重启。地址填写后端 HTTPS 根地址，客户端会追加 `/internal/v1/tools`。凭证填写后端单独签发给 AI 服务的出站 JWT，不带 `Bearer` 前缀。凭证更新后重启服务。能力声明反映本机配置，具体调用还需当次任务授权及后端在线。
+独立运行默认关闭工具调用。开启时填写后端 HTTPS 根地址，客户端会追加 `/internal/v1/tools`。出站凭证二选一。使用 `AI_TOOLS_SERVICE_SECRET` 时，每个任务自动签发 120 秒服务 JWT。使用预签 `AI_TOOLS_SERVICE_TOKEN` 时不带 `Bearer` 前缀，凭证更新后需重启。工具调用仍要求当次任务授权。本机自动启动模式由后端注入回调配置，只有显式打开 `AI_TOOLS_ALLOW_LOOPBACK_HTTP` 才允许 HTTP 回调 127.0.0.1 的指定端口。
 
 ```dotenv
 AI_TOOLS_BASE_URL=
 AI_TOOLS_SERVICE_TOKEN=
+AI_TOOLS_SERVICE_SECRET=
 ```
 
 在 `ai/` 运行离线验收，模拟模型和 API12，不需要真实凭证。

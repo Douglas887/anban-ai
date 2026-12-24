@@ -19,7 +19,7 @@ export async function startBreakAi(port:string,tools:ToolsConfig,authorize:Autho
    ...process.env,PYTHONPATH:ai,PYTHONUTF8:'1',AI_LLM_ENABLED:'false',
    AI_TASK_SECRET:config.taskSecret,AI_SERVICE_SECRET:config.serviceSecret,
    AI_ISSUER:config.issuer,AI_CALLER:config.caller,AI_AUDIENCE:config.audience,
-   AI_TOOLS_BASE_URL:'https://backend.test',AI_TOOLS_SERVICE_TOKEN:token,
+   AI_TOOLS_BASE_URL:'https://backend.test',AI_TOOLS_SERVICE_TOKEN:token,AI_TOOLS_SERVICE_SECRET:'',
    ANBAN_TEST_TOOL_PORT:port,AI_TIMETABLE_MODEL:'',AI_TIMETABLE_IMAGE_HOSTS:'',
   },stdio:['ignore','pipe','inherit']});
  const close=async()=>{

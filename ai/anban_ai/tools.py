@@ -20,10 +20,18 @@ class ToolsClient:
     """One instance per task. The caller supplies an AI-to-backend service JWT."""
 
     def __init__(
-        self, http: httpx.AsyncClient, service_token: str, grant: TaskGrant, context: dict
+        self,
+        http: httpx.AsyncClient,
+        service_token: str,
+        grant: TaskGrant,
+        context: dict,
+        *,
+        allow_loopback_http: bool = False,
     ):
-        if http.base_url.scheme != "https" or not http.base_url.host or not service_token.strip():
-            raise ValueError("API12 需要 HTTPS 后端地址和出站服务凭证")
+        url = http.base_url
+        local = allow_loopback_http and url.scheme == "http" and url.host == "127.0.0.1"
+        if (url.scheme != "https" and not local) or not url.host or not service_token.strip():
+            raise ValueError("API12 需要安全后端地址和出站服务凭证")
         self._http = http
         self._service_token = service_token
         self._grant = grant

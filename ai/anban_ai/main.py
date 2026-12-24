@@ -163,9 +163,10 @@ def create_app() -> FastAPI:
             ):
                 tools = ToolsClient(
                     request.app.state.tools_http,
-                    settings.tools_service_token.get_secret_value(),
+                    settings.tools_token(),
                     grant,
                     context,
+                    allow_loopback_http=settings.tools_allow_loopback_http,
                 )
             if path == f"{BASE}/chat":
                 vision = None

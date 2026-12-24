@@ -27,6 +27,8 @@ import {ChatService} from './chat/service';
 import {FileService} from './files/service';
 import {readAiConfig} from './ai/config';
 import {AiChatProvider} from './ai/chat';
+import {AiActivityProvider} from './ai/activity';
+import {startLocalAi} from './ai/local';
 import {resolve} from 'node:path';
 async function main(){
  const c=config(process.env),aiConfig=readAiConfig(process.env),toolsConfig=readToolsConfig(process.env),infra=new Infrastructure(c.REDIS_URL);
@@ -34,8 +36,14 @@ async function main(){
  let calendar:CalendarService|undefined;
  let chat:ChatService|undefined;
  let careQueue:CareScheduler|undefined;
+ let stopAi:(()=>void)|undefined;
  try{
   await infra.ready();
+  const enableCatalog=process.env.AI_CHAT_ACTIVITY_TEMPLATES_ENABLED==='true';
+  if(process.env.AI_LOCAL_AUTOSTART==='true'){
+   if(!aiConfig||(enableCatalog&&!toolsConfig))throw Error('Missing local AI configuration');
+   stopAi=await startLocalAi(aiConfig,c.PORT,toolsConfig);
+  }
   const auth=new AuthService(new MysqlStore(infra.db),c.JWT_SECRET);
   const health=new HealthService(infra.db,auth);
   huawei=new HuaweiService(infra.db,auth,infra.redis,new HuaweiOAuth(huaweiConfig(process.env)),undefined,(tx,input)=>health.purgeImported(tx,input));
@@ -44,13 +52,13 @@ async function main(){
   let care:CareService;
   const memory=new MemoryService(infra.db,auth,()=>new Date(),async(tx,user,refs)=>!!care&&await care.verifyRefs(tx,user,refs));
   const feedback=new FeedbackService(infra.db,auth,memory);
-  const activity=new ActivityService(infra.db,auth,calendar,undefined,undefined,feedback);
+  const recommendations=aiConfig?new AiActivityProvider(aiConfig,infra.db):undefined;
+  const activity=new ActivityService(infra.db,auth,calendar,undefined,recommendations,feedback);
   care=new CareService(infra.db,auth,calendar,memory,feedback);
   const cipher=process.env.PUSH_TOKEN_KEY?new TokenCipher(Buffer.from(process.env.PUSH_TOKEN_KEY,'base64')):undefined;
   const push=new PushService(infra.db,auth,new Map(),cipher,()=>new Date(),async(tx,user,source)=>!!await care.resolve(tx,user,source),(tx,user,id)=>care.verifyDelivery(tx,user,id));
   const notifications=new NotificationService(infra.db,auth,push,()=>new Date(),care.sources);
   careQueue=new CareScheduler(care,infra.redis,push);
-  const enableCatalog=process.env.AI_CHAT_ACTIVITY_TEMPLATES_ENABLED==='true';
   const aiProvider=aiConfig?new AiChatProvider(aiConfig,(id,attempt)=>
    tools?tools.chatAuthority(id,attempt,enableCatalog):chat!.aiAuthority(id,attempt)
   ):undefined;
@@ -72,6 +80,6 @@ async function main(){
    }catch{res.status(503).json({code:90008,message:'服务暂不可用',data:null,request_id:req.requestId});}
   });
   await app.listen(c.PORT,'127.0.0.1');
- }catch{try{await careQueue?.onModuleDestroy();await chat?.onModuleDestroy();await calendar?.onModuleDestroy();await huawei?.onModuleDestroy();}finally{await infra.close();}throw Error('Backend startup failed; verify MySQL, Redis and configuration');}
+ }catch{stopAi?.();try{await careQueue?.onModuleDestroy();await chat?.onModuleDestroy();await calendar?.onModuleDestroy();await huawei?.onModuleDestroy();}finally{await infra.close();}throw Error('Backend startup failed; verify MySQL, Redis and configuration');}
 }
 main().catch(()=>{console.error('Backend startup failed; verify MySQL, Redis and configuration');process.exitCode=1;});

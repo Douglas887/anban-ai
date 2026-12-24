@@ -29,6 +29,8 @@ def keys(monkeypatch):
     monkeypatch.setenv("AI_LLM_ENABLED", "false")
     monkeypatch.setenv("AI_TOOLS_BASE_URL", "")
     monkeypatch.setenv("AI_TOOLS_SERVICE_TOKEN", "")
+    monkeypatch.setenv("AI_TOOLS_SERVICE_SECRET", "")
+    monkeypatch.setenv("AI_TOOLS_ALLOW_LOOPBACK_HTTP", "false")
     monkeypatch.setenv("AI_TIMETABLE_MODEL", "")
     monkeypatch.setenv("AI_TIMETABLE_IMAGE_HOSTS", "")
     monkeypatch.setenv("AI_CHAT_VISION_MODEL", "")

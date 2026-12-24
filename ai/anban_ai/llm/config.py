@@ -57,6 +57,7 @@ def load_provider(env_file: Path = ENV_FILE) -> Provider | None:
             "AI_SERVICE_SECRET",
             "AI_TASK_SECRET",
             "AI_TOOLS_SERVICE_TOKEN",
+            "AI_TOOLS_SERVICE_SECRET",
         }
     ):
         raise ValueError("api_key_env 应指定独立的供应商密钥变量")

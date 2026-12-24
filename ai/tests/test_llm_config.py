@@ -60,6 +60,7 @@ def test_disabled(tmp_path, env, monkeypatch):
         {"timeout_seconds": 0},
         {"api_key_env": "AI_TASK_SECRET"},
         {"api_key_env": "AI_TOOLS_SERVICE_TOKEN"},
+        {"api_key_env": "AI_TOOLS_SERVICE_SECRET"},
     ],
 )
 def test_invalid_config(env, override):
@@ -67,7 +68,7 @@ def test_invalid_config(env, override):
 
     path = env.parent / "models.yaml"
     with env.open("a") as stream:
-        stream.write("\nAI_TOOLS_SERVICE_TOKEN=outbound-only\n")
+        stream.write("\nAI_TOOLS_SERVICE_TOKEN=outbound-only\nAI_TOOLS_SERVICE_SECRET=private\n")
     config = yaml.safe_load(path.read_text())
     config["providers"]["first"].update(override)
     path.write_text(yaml.safe_dump(config))
