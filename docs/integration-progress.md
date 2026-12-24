@@ -1,10 +1,18 @@
 # 安伴三端联调进展
 
-分支 `lmk/integration`，基于 `d830585` 的本地工作区。对应[原始交接清单](integration-handoff.md)。本页记录代码接线与配置。团队自行负责最终构建、验收和部署。
+分支 `lmk/integration`，三端联调提交 [1894d47](https://github.com/Douglas887/anban-ai/commit/1894d47b50432431ebf8eca8e7dd1b79720c1f17)。对应[原始交接清单](integration-handoff.md)。本页记录代码接线与配置。团队自行负责最终构建、验收和部署。
+
+## 百炼北京地域接入
+
+已用安伴 AI 客户端完成一次真实 `qwen4-max` 文字请求。当前密钥访问工作空间专属端点返回 HTTP 403 和 `Workspace endpoint access denied`，改用同地域的 [DashScope 公共端点](https://help.aliyun.com/zh/model-studio/regions/) 后返回 HTTP 200。此结论只针对本次密钥与端点组合。
+
+1. 首次部署时将 [供应商示例](../ai/config/providers.example.yaml) 复制到 `ai/config/providers.yaml`。若已有本机配置，仅同步 `bailian` 段，保留其他供应商。
+2. 在服务器私有 `ai/.env` 中设置 `AI_LLM_ENABLED=true`、`AI_LLM_PROVIDER=bailian`、`AI_LLM_CONFIG=config/providers.yaml`，将北京地域密钥填入 `DASHSCOPE_API_KEY`。真实密钥不进入 App、Git 或共享日志。
+3. 模型端点使用 `https://dashscope.aliyuncs.com/compatible-mode/v1`。如需限定工作空间，先由管理员确认密钥归属和相应端点权限。重新启动后端及其管理的 AI 进程后读取新配置。
 
 ## 启动与配置
 
-Android Live 通过业务后端访问 AI。Demo 继续使用本地数据。在 Android 的 Gradle 属性中将 `anbanApi` 设为可达的 HTTPS 源站，例如 `https://api.anbanhealth.top`。这里不加路径。后端的 `PUBLIC_API_URL` 应为同源地址加 `/api/v1`，用于签发文件链接。两者的协议、主机、端口须一致。该域名目前仍有 TLS 握手问题。
+Android Live 通过业务后端访问 AI。Demo 继续使用本地数据。在 Android 的 Gradle 属性中将 `anbanApi` 设为可达的 HTTPS 源站，例如 `https://api.anbanhealth.top`。这里不加路径。后端的 `PUBLIC_API_URL` 应为同源地址加 `/api/v1`，用于签发文件链接。两者的协议、主机、端口须一致。该域名为计划中的部署地址，团队尚未部署安伴公网服务。部署负责人须先核对 DNS 记录对应的服务器归属。
 
 沿用[后端启动说明](../backend/README.md)和[AI 供应商说明](../ai/README.md)。使用现有 11 份迁移。后端本机启动 AI 时，在 `backend/.env` 配置以下项目。服务签名、任务签名和工具签名使用不同的密钥，模型密钥仅放在 AI 服务本地配置。此处未包含凭证。
 
@@ -58,11 +66,11 @@ API11 的聊天请求增加两个可选引用 `semester_id` 和 `activity_refere
 
 ## 交接边界
 
-- **R01–R02**　本轮尚未发布。提供了 [Nginx 源站配置示例](../deploy/nginx/anban-api.conf.example)，只代理业务路径，关闭 SSE 缓冲。示例中的域名、证书路径及本机端口须与实际部署一致。没有部署到公网。
+- **R01–R02**　联调代码已推送到 GitHub，公网服务器由队友部署。提供了 [Nginx 源站配置示例](../deploy/nginx/anban-api.conf.example)，只代理业务路径，关闭 SSE 缓冲。示例中的域名、证书路径及本机端口须与实际部署一致。没有部署到公网。
 - **R03–R05、R07–R11、R13–R14**　上述功能按独立开关接线，未覆盖任意自然语言表达。记忆删除和反馈撤权使用数据库时钟切断旧历史。AI 调用失败时不得用模拟结果替代真实服务。
 - **R06**　真实华为读取继续关闭。未注入生产同步驱动，未确认华为数据权限或真实手环数据。手工录入和用户自述可单独使用。
 - **R12**　尚无确认的推送厂商、客户端令牌来源和后端投递凭证。设备注册、刷新、退出解绑与系统通知投递仍待接入。当前仅使用站内消息。
-- **现场依赖**　上次真实模型请求遇到工作空间鉴权拒绝，公网 HTTPS 握手失败，ADB 未发现测试手机。真实视觉模型、公开文件链接和 Live 真机闭环未验收。
+- **现场依赖**　北京公共端点的文字模型鉴权已恢复。公网 HTTPS 待服务器部署、域名解析和证书配置完成后再处理。真实视觉模型、公开文件链接和 Live 真机闭环未验收。
 
 ## 已有记录的适用范围
 
