@@ -15,6 +15,8 @@
 | feedback_card | Card | 快捷评价、标签及可选文字，可拒绝回答 |
 | suggested_actions | Suggested | actions 只列允许的操作标识，由 App 映射到已有业务入口 |
 
+聊天中的 activity_card 需要已获准且成功的 get_activity_templates 调用。AI 仅提交候选，不传推荐 ID。后端按标题、分类和时长匹配唯一启用模板，以模板中的步骤和约束生成快照。回答提交时在 done 前发送卡片，顶层 recommendation_id 对应本人的持久推荐。App 等回答完成且选中后才允许接受。计时结束仍须本人确认完成，反馈按单独授权保存。
+
 ## 示例
 
 ```json
@@ -22,6 +24,10 @@
 ```
 
 点击确认后，向 `POST /api/v1/message-actions/act_01/confirm` 提交 `{"version":1,"selected_fields":["daily_limit"]}` 和独立幂等键。拒绝时向 reject 提交同一版本。日程操作按完整业务对象确认，不能截断必填字段。
+
+API12后端仅凭当前任务真实SQL预览重建profile_card、memory_card、schedule_card。data保持operation、preview_id、fields三个字段；fields._preview存只读conflicts与expires_at。模型提供的差异、action_id或action_version不能作为执行依据，同一预览只绑定一个块。服务能力未声明或任务未获准时，不接收可执行预览卡片。
+
+profile_card的可选字段仅限已展示的profile.nickname等资料路径、整体interests/goals，或关怀设置的平铺键；_preview不可选择，静默起止须成对。其余五种预览整体确认。当前选中完成回答、来源、会话、目标版本及有效期在确认和幂等重放前均重新核验；后续变化不能借旧成功结果恢复权限。源删除、重新生成、重选及撤权清理待确认副本，已独立确认的业务保留。AI生产调度和手机实际展示仍需后续联调。
 
 ## 服务端校验顺序
 

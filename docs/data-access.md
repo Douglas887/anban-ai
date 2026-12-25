@@ -43,13 +43,17 @@
 
 ## 验证条件与未决事项
 
-个人开发者实名认证已完成。Health Service Kit 数据权限尚未获批，服务端尚未实现同步，也未验证真实记录读取。演示数据须单独标注，不能作为接入验证结果。
+个人开发者实名认证已完成。负责人于2026年12月17日再次确认Health Service Kit数据权限尚未获批，先开发基础能力。服务端已编写OAuth授权、加密凭证、撤权清理及分指标同步任务引擎；默认关闭，真实健康读取/入库适配尚未接入，也未验证真实记录读取。测试上游与空分页只验证流程，不能作为接入验证结果。
 
 优先申请并验证步数、睡眠和心率。各项数据的开放等级、可读字段、历史范围与申请主体资格，以华为当前审核和实测结果为准。
 
 首次验证需要让服务端读到一条现有手环产生的真实记录，确认用户归属和时间正确，再检查重复同步、授权撤回及数据延迟时的行为。
 
-计划由 NestJS Schedule 触发周期同步，BullMQ 与 Redis 管理队列，服务端通过 Prisma 将记录写入 MySQL。队列执行前复核授权，撤权后停止读取，包括已排队的重试。具体接口、凭证保护方案和同步频率待定。Android SDK 上传和蓝牙心率广播不作为当前已确定的主路径。
+当前NestJS Schedule每15秒恢复已持久化但尚未入队的queued任务，BullMQ与Redis管理清理/同步队列。任务引擎在读取前、每页提交前复核scope和授权代次；撤权提高代次并删除凭证，拒绝迟到结果。凭证使用AES-256-GCM加密，应用密钥与独立加密密钥由服务端环境保存。7天优先/补齐30天及重试只以测试驱动验证；原始明细校验、去重、修订和实际MySQL入库待真实字段确定后实施。周期读取频率、平台限额与长期运行仍待验证。Android SDK上传和蓝牙心率广播不作为当前已确定的主路径。
+
+API04已建立应用侧规范化明细、本人自述、订正、查询和本地清理。它没有安装真实华为读取适配或公开穿戴导入端点；现有统计仅能处理已存在的规范化记录，测试夹具只写随机临时库。来源、上游去重键与修订映射仍待真实返回验证。D04本地清理器独立于读取驱动，即使不启用网络读取，也能按用户选择清除本地明细、归档订正及相关幂等正文；本人自述和新授权代次不会被误删。
+
+启用OAuth需要获批的华为应用client_id、密钥、最小scope及HTTPS后端回调。开发者ID不等于应用client_id，隐私政策Pages网址不等于OAuth回调。一次性state绑定发起安伴会话，换设备/退出、新流程或撤权使旧回调失效。OAuth应用授权与华为运动健康向Health Service Kit开放数据是两个检查项；`data_access=unverified`一直明确保留，实际记录读取另行验证。撤权本轮只立即停止安伴本地处理，未调用尚未确认的华为远端撤权API，用户仍可在华为授权管理撤回。
 
 ## 首次实测记录清单
 
@@ -67,3 +71,5 @@
 - [云侧使用入门](https://developer.huawei.com/consumer/cn/doc/hmscore-guides/dev-process-0000001050166280/)
 - [应用开发者申请资质说明](https://developer.huawei.com/consumer/cn/doc/hmscore-guides/application-qualification-description-0000001425636570/)
 - [数据开放总览](https://developer.huawei.com/consumer/cn/doc/hmscore-guides/data_description-0000001467889369/)
+- [OAuth授权码与凭证兑换示例](https://developer.huawei.com/consumer/en/doc/HMSCore-Guides/auth-example-0000001054581058)
+- [服务端应用授权与健康数据开放示例](https://developer.huawei.com/consumer/en/doc/hmscore-guides/server-app-auth-example-0000001071757151/)

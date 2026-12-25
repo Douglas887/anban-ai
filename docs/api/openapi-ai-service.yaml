@@ -905,6 +905,18 @@ components:
           type: array
           items: {$ref: '#/components/schemas/Turn'}
         summary: {type: string}
+        semester_id:
+          type: string
+          minLength: 1
+          description: 仅在获准查询指定日期且只有一个匹配学期时，由业务后端提供。
+        activity_reference:
+          type: object
+          additionalProperties: false
+          description: 仅用于上一轮唯一推荐的排期预览，不从用户文字或模型输出提取 ID。
+          properties:
+            id: {type: string, minLength: 1}
+            minutes: {type: integer, minimum: 1, maximum: 10080}
+          required: [id, minutes]
         input: {$ref: '#/components/schemas/Turn'}
       required:
         - context
@@ -1126,18 +1138,24 @@ components:
     Analysis:
       type: object
       additionalProperties: false
+      description: 只有preference允许建议待确认记忆。API09内部适配将class映射为数据库及App可选analysis.classification；追问不自动投递。
       properties:
         class: {type: string, enum: [temporary, preference, environment, time, quality]}
-        followup: {type: string}
+        followup: {type: string, minLength: 1, maxLength: 2000}
         suggestion: {$ref: '#/components/schemas/MemoryInput'}
       required:
         - class
+      allOf:
+        - if: {required: [suggestion]}
+          then:
+            properties:
+              class: {const: preference}
     CareDecision:
       type: object
       additionalProperties: false
       properties:
         send: {type: boolean}
-        reason_code: {type: string}
+        reason_code: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-zA-Z0-9_]{1,48}$', description: 简短原因码，不放用户正文或模型上下文}
       required:
         - send
         - reason_code
