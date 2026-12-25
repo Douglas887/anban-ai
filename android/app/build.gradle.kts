@@ -1,8 +1,17 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("com.google.devtools.ksp")
     id("com.google.dagger.hilt.android")
 }
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+fun buildProperty(name: String): String =
+    (findProperty(name) as String?) ?: localProperties.getProperty(name).orEmpty()
 
 android {
     defaultConfig {
@@ -12,9 +21,23 @@ android {
         versionName = "1.0.0"
     }
     buildFeatures.buildConfig = true
+    signingConfigs {
+        create("release") {
+            storeFile = file(buildProperty("anbanStoreFile"))
+            storePassword = buildProperty("anbanStorePassword")
+            keyAlias = buildProperty("anbanKeyAlias")
+            keyPassword = buildProperty("anbanKeyPassword")
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = false
+        }
+    }
     // Opt-in loopback TLS for an isolated backend. Only liveDebug trusts this local certificate.
     providers.gradleProperty("anbanLoopbackTls").orNull?.let { directory ->
-        require(providers.gradleProperty("anbanApi").get().matches(Regex("https://localhost:[0-9]+")))
+        require(buildProperty("anbanApi").matches(Regex("https://localhost:[0-9]+")))
         sourceSets.maybeCreate("liveDebug").apply {
             manifest.srcFile("../tools/loopback/AndroidManifest.xml")
             res.srcDir("../tools/loopback/res")
@@ -29,7 +52,7 @@ android {
         }
         create("live") {
             dimension = "source"
-            val url = providers.gradleProperty("anbanApi").orNull.orEmpty()
+            val url = buildProperty("anbanApi")
             require(url.isEmpty() || url.matches(Regex("https://[a-zA-Z0-9.-]+(:[0-9]+)?/?")))
             buildConfigField("String", "API", "\"$url\"")
         }
