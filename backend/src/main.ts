@@ -96,7 +96,7 @@ async function main(){
     next();
    }catch{res.status(503).json({code:90008,message:'服务暂不可用',data:null,request_id:req.requestId});}
   });
-  await app.listen(c.PORT,'127.0.0.1');
+  await app.listen(c.PORT,process.env.BIND_HOST??'127.0.0.1');
  }catch{stopAi?.();try{await careQueue?.onModuleDestroy();await chat?.onModuleDestroy();await calendar?.onModuleDestroy();await huawei?.onModuleDestroy();}finally{await infra.close();}throw Error('Backend startup failed; verify MySQL, Redis and configuration');}
 }
 main().catch(()=>{console.error('Backend startup failed; verify MySQL, Redis and configuration');process.exitCode=1;});

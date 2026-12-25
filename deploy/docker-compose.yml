@@ -1,0 +1,80 @@
+name: anban
+
+services:
+  db:
+    image: docker.m.daocloud.io/library/mysql:8.0
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --innodb_buffer_pool_size=256M
+      - --max_connections=100
+    environment:
+      MYSQL_DATABASE: anban
+      MYSQL_USER: anban
+      MYSQL_PASSWORD: ${ANBAN_DB_PASSWORD:?set in deploy/.env}
+      MYSQL_ROOT_PASSWORD: ${ANBAN_DB_ROOT_PASSWORD:?set in deploy/.env}
+      TZ: Asia/Shanghai
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", "-p${ANBAN_DB_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits:
+          memory: 700M
+
+  redis:
+    image: docker.m.daocloud.io/library/redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${ANBAN_REDIS_PASSWORD:?set in deploy/.env}", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${ANBAN_REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: anban/api:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ../backend/.env:/app/backend/.env:ro
+      - ../ai/.env:/app/ai/.env:ro
+      - files_data:/data/files
+    environment:
+      TZ: Asia/Shanghai
+      BIND_HOST: 0.0.0.0
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s=require('net').connect(3000,'127.0.0.1');s.on('connect',()=>process.exit(0));s.on('error',()=>process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 900M
+
+volumes:
+  mysql_data:
+  redis_data:
+  files_data:

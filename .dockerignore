@@ -1,0 +1,17 @@
+.git
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.jks
+*.keystore
+.local
+private-data
+deploy/certs
+deploy/www
+node_modules
+dist
+coverage
+.venv
+*.log
