@@ -96,6 +96,174 @@ class FiveMinutesTest {
     }
 
     @Test
+    fun careTypesAndQuietHoursStayUnderUserControl() {
+        enterDemo()
+        ui.waitUntil(10000) {
+            ui.onAllNodesWithContentDescription("消息中心").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithContentDescription("消息中心").performClick()
+        tap("关怀与设置")
+        tap("日常问候")
+        ui.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextReplacement("25:30")
+        ui.onNodeWithText("保存设置").assertIsNotEnabled()
+        ui.onAllNodes(hasSetTextAction())[2].performTextReplacement("22:30")
+        ui.onAllNodes(hasSetTextAction())[3].performScrollTo().performTextReplacement("07:00")
+        tap("保存设置")
+        ui.waitUntil(10000) { care().str("quiet_start") == "22:30" }
+        check(care()["types"] == value(listOf("break", "daily")))
+    }
+
+    @Test
+    fun courseHasTwoIndependentMeetings() {
+        enterDemo()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("日程").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("日程").performClick()
+        tap("课程表")
+        tap("建立学期")
+        ui.onNodeWithText("确认").performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("课程名称").fetchSemanticsNodes().isNotEmpty() }
+        ui.onAllNodes(hasSetTextAction())[0].performScrollTo().performTextInput("大学英语")
+        tap("单周")
+        tap("添加上课时段")
+        ui.onAllNodesWithText("三")[1].performScrollTo().performClick()
+        ui.onAllNodesWithText("双周")[1].performScrollTo().performClick()
+        ui.onAllNodesWithText("添加课程").onLast().performScrollTo().performClick()
+        ui.onNodeWithText("确认").performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("管理课程").fetchSemanticsNodes().isNotEmpty() }
+        val repo = ui.runOnIdle { ViewModelProvider(ui.activity)[AppModel::class.java].repo }
+        val times = runBlocking {
+            repo
+                .get(com.anban.network.Op.getTimetable)
+                .obj()
+                .list("courses")
+                .single()
+                .child("course")
+                .list("times")
+        }
+        check(times.size == 2 && times[1].num("weekday") == 3)
+        check(times[0]["weeks"] == value((1..18 step 2).toList()))
+        check(times[1]["weeks"] == value((2..18 step 2).toList()))
+    }
+
+    @Test
+    fun multiPhotoKeepsOrderAndRejectsOversizedSelection() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 29)
+        enterDemo()
+        val repo = ui.runOnIdle { ViewModelProvider(ui.activity)[AppModel::class.java].repo }
+        val resolver = ui.activity.contentResolver
+        val uris = mutableListOf<android.net.Uri>()
+        try {
+            for (color in listOf(android.graphics.Color.RED, android.graphics.Color.BLUE)) {
+                val attrs =
+                    android.content.ContentValues().apply {
+                        put(
+                            android.provider.MediaStore.Images.Media.DISPLAY_NAME,
+                            "anban-test-$color.png",
+                        )
+                        put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    }
+                val uri =
+                    resolver.insert(
+                        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        attrs,
+                    )!!
+                uris.add(uri)
+                val bitmap =
+                    android.graphics.Bitmap.createBitmap(
+                        32,
+                        32,
+                        android.graphics.Bitmap.Config.ARGB_8888,
+                    )
+                bitmap.eraseColor(color)
+                resolver.openOutputStream(uri)!!.use {
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            runBlocking {
+                val ids = repo.photos(uris, "chat")
+                check(ids.distinct().size == 2)
+                ids.forEachIndexed { i, id ->
+                    val url = repo.get(com.anban.network.Op.getFilesIdAccess, id).obj().str("url")
+                    val actual = android.util.Base64.decode(url.substringAfter(','), 2)
+                    check(
+                        actual.contentEquals(
+                            resolver.openInputStream(uris[i])!!.use { it.readBytes() }
+                        )
+                    )
+                }
+                val error =
+                    runCatching { repo.photos(uris, "chat", List(9) { "existing" }) }
+                        .exceptionOrNull()
+                check((error as? com.anban.common.ApiError)?.code == 15002)
+            }
+        } finally {
+            uris.forEach { resolver.delete(it, null, null) }
+        }
+    }
+
+    @Test
+    fun weeklyPlanSavesPersonalReminderAndMuteChoice() {
+        enterDemo()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("日程").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("日程").performClick()
+        tap("新建日程")
+        ui.onNode(hasSetTextAction()).performScrollTo().performTextInput("阅读时间")
+        tap("每周")
+        tap("日程期间暂停主动关怀")
+        tap("15 分钟")
+        tap("检查冲突")
+        tap("保存日程")
+        ui.onNodeWithText("确认").performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("阅读时间").fetchSemanticsNodes().isNotEmpty() }
+        val repo = ui.runOnIdle { ViewModelProvider(ui.activity)[AppModel::class.java].repo }
+        fun at(offset: Long) = runBlocking {
+            val day = java.time.LocalDate.now().plusDays(offset).toString()
+            repo
+                .get(
+                    com.anban.network.Op.getPersonalEvents,
+                    query = mapOf("start_date" to day, "end_date" to day),
+                )
+                .rows()
+        }
+        check(at(1).isEmpty())
+        val event = at(7).single().child("details")
+        check(!event.flag("mute_care") && event.num("reminder_minutes") == 15)
+    }
+
+    @Test
+    fun queuedChatAndInterruptRestoreOnlyCurrentTask() {
+        enterDemo()
+        ui.waitUntil(10000) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        val model = ui.runOnIdle { ViewModelProvider(ui.activity)[AppModel::class.java] }
+        val repo = model.repo
+        val room = runBlocking { repo.get(com.anban.network.Op.getConversations).rows().first().id }
+        ui.runOnIdle {
+            model.run {
+                suspend fun ask(mode: String) {
+                    val result =
+                        send(
+                            com.anban.network.Op.postConversationsIdMessages,
+                            room,
+                            obj("text" to "调整关怀设置", "mode" to mode),
+                        )
+                    model.generate(room, result, mode == "interrupt")
+                }
+                ask("queue")
+                ask("queue")
+                check(model.state.value.queued.size == 1)
+                ask("interrupt")
+            }
+        }
+        ui.waitUntil(12000) { ui.onAllNodesWithText("确认变更").fetchSemanticsNodes().isNotEmpty() }
+        check(model.state.value.queued.isEmpty())
+        check(runBlocking { repo.tasks.find(model.state.value.user.str("public_id")) }.isEmpty())
+        check(
+            runBlocking { repo.get(com.anban.network.Op.getConversationsIdMessages, room).rows() }
+                .count { it.str("sender") == "assistant" } == 1
+        )
+    }
+
+    @Test
     fun onlyConfirmedExplorationsAdvanceProgress() {
         enterDemo()
         for (step in 0..2) {

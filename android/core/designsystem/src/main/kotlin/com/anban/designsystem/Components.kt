@@ -260,6 +260,17 @@ fun Confirm(label: String, details: String, enabled: Boolean = true, commit: () 
 }
 
 @Composable
+fun PickMany(label: String, chosen: (List<android.net.Uri>) -> Unit) {
+    val picker =
+        rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(10)
+        ) {
+            if (it.isNotEmpty()) chosen(it)
+        }
+    Link(label) { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
+}
+
+@Composable
 fun Pick(label: String, chosen: (android.net.Uri) -> Unit) {
     val picker = rememberLauncherForActivityResult(PickVisualMedia()) { it?.let(chosen) }
     TextButton({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }) {

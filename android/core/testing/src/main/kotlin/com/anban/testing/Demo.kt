@@ -4,7 +4,7 @@ import com.anban.common.ApiError
 import com.anban.model.*
 import com.anban.network.*
 import com.anban.network.Op.*
-import java.time.OffsetDateTime
+import java.time.*
 import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
@@ -308,6 +308,38 @@ class Demo : Gateway {
         return result
     }
 
+    private fun eventsOn(day: LocalDate): List<Obj> =
+        list(getPersonalEvents).mapNotNull { row ->
+            val event = row.child("details")
+            val zone =
+                event.str("timezone").takeIf { it.isNotBlank() }?.let { ZoneId.of(it) }
+                    ?: ZoneId.systemDefault()
+            val first = OffsetDateTime.parse(event.str("start")).atZoneSameInstant(zone)
+            val rule = event.child("repeat")
+            val days =
+                rule["weekdays"]?.jsonArray?.map { it.jsonPrimitive.int }
+                    ?: listOf(first.dayOfWeek.value)
+            if (
+                day < first.toLocalDate() ||
+                    (rule.isEmpty() && day != first.toLocalDate()) ||
+                    (rule.str("frequency") == "weekly" && day.dayOfWeek.value !in days) ||
+                    (rule.str("until").isNotEmpty() && day > LocalDate.parse(rule.str("until"))) ||
+                    (row.str("cutoff").isNotEmpty() && day >= LocalDate.parse(row.str("cutoff")))
+            )
+                return@mapNotNull null
+            val override = row.child("exceptions")[day.toString()]
+            if (override == JsonNull) return@mapNotNull null
+            val delta = day.toEpochDay() - first.toLocalDate().toEpochDay()
+            val end = OffsetDateTime.parse(event.str("end")).atZoneSameInstant(zone)
+            val current =
+                override as? Obj
+                    ?: event.with(
+                        "start" to first.plusDays(delta).toInstant(),
+                        "end" to end.plusDays(delta).toInstant(),
+                    )
+            row.with("details" to current, "occurrence_date" to day)
+        }
+
     private fun dispatch(s: CallSpec): JsonElement {
         val b = s.body ?: empty
         val ack = obj("changed" to true)
@@ -390,6 +422,8 @@ class Demo : Gateway {
             }
             getConversationsIdMessages -> value(messages[s.id].orEmpty().asReversed())
             postConversationsIdMessages -> {
+                if (b.str("mode") == "interrupt")
+                    cancelled.addAll(rooms.filterValues { it == s.id }.keys - results.keys)
                 messages
                     .getOrPut(s.id) { mutableListOf() }
                     .add(record(b.with("sender" to "user", "status" to "completed")))
@@ -592,16 +626,23 @@ class Demo : Gateway {
             deleteNotificationsId -> remove(getNotifications)
             getFilesConfig ->
                 value(
-                    listOf("chat", "timetable", "artwork").map {
+                    listOf("chat", "timetable", "artwork", "avatar").map {
                         obj(
                             "purpose" to it,
+                            "max_files" to if (it == "avatar") 1 else 10,
                             "max_bytes" to 5000000,
                             "mime_types" to listOf("image/jpeg", "image/png", "image/webp"),
                         )
                     }
                 )
             postFilesPrepare -> obj("file_id" to id().also { purposes[it] = b.str("purpose") })
-            getFilesId -> obj("id" to s.id, "status" to "ready", "purpose" to purposes[s.id])
+            getFilesId ->
+                obj(
+                    "id" to s.id,
+                    "status" to "ready",
+                    "size_bytes" to (images[s.id]?.substringAfter(',')?.length ?: 0) * 3 / 4,
+                    "purpose" to purposes[s.id],
+                )
             deleteFilesId -> {
                 images.remove(s.id)
                 purposes.remove(s.id)
@@ -636,12 +677,47 @@ class Demo : Gateway {
                     "version" to revision,
                     "exceptions" to list(postTimetableExceptions),
                 )
-            patchCoursesId -> replace(getTimetable, Obj(row(getTimetable) + b)).also { revision++ }
-            patchPersonalEventsId ->
-                replace(
-                    getPersonalEvents,
-                    row(getPersonalEvents).with("details" to b.child("event")),
-                )
+            patchCoursesId -> {
+                if (ver != revision) throw ApiError(14001)
+                val updated =
+                    row(getTimetable).with("course" to b.child("course"), "version" to ++revision)
+                list(getTimetable).replaceAll { if (it.id == s.id) updated else it }
+                updated
+            }
+            patchPersonalEventsId,
+            deletePersonalEventsId -> {
+                val current = row(getPersonalEvents)
+                val deleting = s.op == deletePersonalEventsId
+                val scope = if (deleting) s.query["scope"] else b.str("scope")
+                val date =
+                    if (deleting) s.query.getValue("occurrence_date") else b.str("occurrence_date")
+                val event = b.child("event")
+                when (scope) {
+                    "single" ->
+                        replace(
+                            getPersonalEvents,
+                            current.with(
+                                "exceptions" to
+                                    current
+                                        .child("exceptions")
+                                        .with(date to if (deleting) null else event)
+                            ),
+                        )
+                    "future" -> {
+                        replace(getPersonalEvents, current.with("cutoff" to date))
+                        if (deleting) ack else add(getPersonalEvents, obj("details" to event))
+                    }
+                    else ->
+                        if (deleting) remove(getPersonalEvents)
+                        else {
+                            val old = current.child("details")
+                            replace(
+                                getPersonalEvents,
+                                current.with("details" to old.with("title" to event.str("title"))),
+                            )
+                        }
+                }
+            }
             getSchedulesCurrentScene -> obj("scene" to "free_time")
             postSchedulesSuggestions -> value(emptyList<Obj>())
             postCourses -> {
@@ -684,30 +760,28 @@ class Demo : Gateway {
                 )
             postTimetableImport -> {
                 if (ver != revision) throw ApiError(14001)
-                if (b.str("mode") == "replace") list(getTimetable).clear()
+                if (b.str("mode") == "replace") {
+                    val ids = b["remove_ids"]!!.jsonArray.map { it.jsonPrimitive.content }
+                    list(getTimetable).removeAll { it.id in ids }
+                }
                 b.list("courses").forEach { add(getTimetable, it) }
                 revision++
                 ack
             }
-            postSchedulesCheckConflicts ->
+            postSchedulesCheckConflicts -> {
+                val start = OffsetDateTime.parse(b.str("start")).toInstant()
+                val end = OffsetDateTime.parse(b.str("end")).toInstant()
                 obj(
                     "conflicts" to
-                        list(getPersonalEvents).filter {
-                            it.child("details").str("start") < b.str("end") &&
-                                it.child("details").str("end") > b.str("start")
+                        eventsOn(start.atZone(ZoneId.systemDefault()).toLocalDate()).filter {
+                            val details = it.child("details")
+                            OffsetDateTime.parse(details.str("start")).toInstant() < end &&
+                                OffsetDateTime.parse(details.str("end")).toInstant() > start
                         }
                 )
+            }
             postPersonalEvents -> add(getPersonalEvents, obj("details" to b.child("event")))
-            deletePersonalEventsId -> remove(getPersonalEvents)
-            getPersonalEvents ->
-                value(
-                    list(getPersonalEvents).filter {
-                        val date = it.child("details").str("start").take(10)
-                        val requested = s.query["start_date"].orEmpty()
-                        date == requested ||
-                            it.child("details").containsKey("repeat") && date <= requested
-                    }
-                )
+            getPersonalEvents -> value(eventsOn(LocalDate.parse(s.query.getValue("start_date"))))
             else -> if (s.op.method == "GET") value(list(s.op)) else throw ApiError(90006)
         }
     }

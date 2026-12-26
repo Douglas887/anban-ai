@@ -225,7 +225,12 @@ private fun Root(vm: ClientModel) {
                             composable("edit-profile") {
                                 com.anban.profile.Profile(vm, go, editBasics = true)
                             }
-                            composable("notification") { com.anban.notification.Notices(vm, go) }
+                            composable("notification") {
+                                com.anban.notification.Notices(vm, go, demo) { room, message ->
+                                    workspace.openMessage(room, message)
+                                    go("chat")
+                                }
+                            }
                         }
                 }
             }

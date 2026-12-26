@@ -6,6 +6,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,16 +41,23 @@ import kotlinx.serialization.json.*
 
 // Per-user, in-memory drafts only. The authenticated root owns this state.
 class ChatWorkspace {
+    internal var target by mutableStateOf("")
+
+    fun openMessage(room: String, message: String) {
+        selected = room
+        target = message
+    }
+
     internal var selected by mutableStateOf("")
     internal val drafts = mutableMapOf<String, Draft>()
 }
 
 internal class Draft {
     var text by mutableStateOf("")
-    var file by mutableStateOf("")
+    var files by mutableStateOf<List<String>>(emptyList())
     var edit by mutableStateOf<Obj?>(null)
     var beforeEdit = ""
-    var beforeEditFile = ""
+    var beforeEditFiles = emptyList<String>()
     var outgoing by mutableStateOf<CallSpec?>(null)
 }
 
@@ -94,7 +102,7 @@ fun Chat(vm: ClientModel, go: (String) -> Unit, workspace: ChatWorkspace) {
                 }
                 key(room.id) {
                     val draft = remember { workspace.drafts.getOrPut(room.id) { Draft() } }
-                    ThreadView(room.id, vm, state, go, draft)
+                    ThreadView(room.id, vm, state, go, draft, workspace)
                 }
                 if (manage)
                     ModalBottomSheet(
@@ -174,10 +182,10 @@ fun Chat(vm: ClientModel, go: (String) -> Unit, workspace: ChatWorkspace) {
                                         workspace.drafts[room.id]?.apply {
                                             edit = null
                                             beforeEdit = ""
-                                            beforeEditFile = ""
+                                            beforeEditFiles = emptyList<String>()
                                             outgoing = null
                                             text = ""
-                                            file = ""
+                                            files = emptyList()
                                         }
                                         manage = false
                                         vm.notice("对话已清空")
@@ -191,6 +199,7 @@ fun Chat(vm: ClientModel, go: (String) -> Unit, workspace: ChatWorkspace) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ColumnScope.ThreadView(
     room: String,
@@ -198,6 +207,7 @@ private fun ColumnScope.ThreadView(
     state: ScreenState,
     go: (String) -> Unit,
     draft: Draft,
+    workspace: ChatWorkspace,
 ) {
     with(draft) {
         var focused by remember { mutableStateOf(false) }
@@ -205,9 +215,11 @@ private fun ColumnScope.ThreadView(
         val focus = androidx.compose.ui.platform.LocalFocusManager.current
         val picker =
             androidx.activity.compose.rememberLauncherForActivityResult(
-                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
-            ) { uri ->
-                uri?.let { vm.run { file = photo(it, "chat") } }
+                androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(
+                    10
+                )
+            ) { uris ->
+                if (uris.isNotEmpty()) vm.run { files = photos(uris, "chat", files) }
             }
         Column(
             Modifier.weight(1f)
@@ -219,7 +231,13 @@ private fun ColumnScope.ThreadView(
             Load(vm, getConversationsIdMessages, room) { response ->
                 val messages = response.rows()
                 LaunchedEffect(messages.firstOrNull()?.id, state.task?.task) {
-                    if (messages.isNotEmpty()) {
+                    if (
+                        workspace.target.isNotBlank() && messages.none { it.id == workspace.target }
+                    ) {
+                        vm.notice("该消息不在当前记录中，请加载更早的对话")
+                        workspace.target = ""
+                    }
+                    if (messages.isNotEmpty() && workspace.target.isBlank()) {
                         delay(110)
                         scroll.animateScrollTo(scroll.maxValue)
                     }
@@ -234,6 +252,17 @@ private fun ColumnScope.ThreadView(
                 }
                 messages.asReversed().forEach { msg ->
                     key(msg.id) {
+                        if (workspace.target == msg.id) {
+                            val locator = remember {
+                                androidx.compose.foundation.relocation.BringIntoViewRequester()
+                            }
+                            Box(Modifier.bringIntoViewRequester(locator)) { Hint("来自消息中心") }
+                            LaunchedEffect(msg.id) {
+                                delay(250)
+                                locator.bringIntoView()
+                                workspace.target = ""
+                            }
+                        }
                         val mine = msg.str("sender") == "user"
                         val active =
                             msg.str("status") == "completed" && msg.str("is_selected") != "false"
@@ -300,8 +329,11 @@ private fun ColumnScope.ThreadView(
                                     )
                                         Link("编辑", !state.busy && edit == null) {
                                             beforeEdit = text
-                                            beforeEditFile = file
-                                            file = ""
+                                            beforeEditFiles = files
+                                            files =
+                                                msg["file_ids"]?.jsonArray.orEmpty().map {
+                                                    it.jsonPrimitive.content
+                                                }
                                             edit = msg
                                             text = msg.str("text")
                                         }
@@ -346,27 +378,38 @@ private fun ColumnScope.ThreadView(
                             else if (state.answer.tool.isEmpty()) "正在回答…" else "正在查询…"
                         )
                         state.answer.blocks.forEach { Block(it, false, vm, go) }
+                        if (state.queued.isNotEmpty()) Hint("还有 ${state.queued.size} 条消息排队中")
                         if (state.interrupted) Link("继续接收") { vm.watch(task) }
                         Link("停止生成") {
                             vm.run {
                                 send(postGenerationsIdCancel, task.task)
-                                vm.watch(task)
+                                if (vm.state.value.task == task) vm.watch(task)
                             }
                         }
                     }
                 else Hint("另一会话正在生成回答")
             }
         }
-        val canSend = !state.busy && state.task == null && (text.isNotBlank() || file.isNotEmpty())
-        fun sendMessage() {
+        val generatingHere = state.task?.resource == room
+        var chooseMode by remember(room) { mutableStateOf(false) }
+        val canSend =
+            !state.busy &&
+                (state.task == null || (generatingHere && edit == null)) &&
+                (text.isNotBlank() || files.isNotEmpty())
+        fun sendMessage(mode: String = "") {
             if (!canSend) return
+            if (generatingHere && mode.isEmpty()) {
+                chooseMode = true
+                return
+            }
 
             focus.clearFocus()
             vm.run {
                 var body =
-                    edit?.let { obj("version" to it.num("version")) } ?: obj("mode" to "queue")
+                    edit?.let { obj("version" to it.num("version")) }
+                        ?: obj("mode" to mode.ifBlank { "queue" })
                 if (text.isNotBlank()) body = body.with("text" to text)
-                if (file.isNotEmpty()) body = body.with("file_ids" to listOf(file))
+                if (files.isNotEmpty() || edit != null) body = body.with("file_ids" to files)
                 val next =
                     edit?.let { CallSpec(patchMessagesId, it.id, body) }
                         ?: CallSpec(postConversationsIdMessages, room, body)
@@ -374,12 +417,12 @@ private fun ColumnScope.ThreadView(
                     outgoing?.takeIf { it.op == next.op && it.id == next.id && it.body == body }
                         ?: next
                 outgoing = req
-                vm.generate(room, api.call(req).obj())
+                vm.generate(room, api.call(req).obj(), mode == "interrupt")
                 outgoing = null
                 text = if (edit == null) "" else beforeEdit
-                file = if (edit == null) "" else beforeEditFile
+                files = if (edit == null) emptyList() else beforeEditFiles
                 beforeEdit = ""
-                beforeEditFile = ""
+                beforeEditFiles = emptyList<String>()
                 edit = null
             }
         }
@@ -393,27 +436,49 @@ private fun ColumnScope.ThreadView(
                 .animateContentSize()
                 .padding(5.dp)
         ) {
-            if (file.isNotBlank() || edit != null)
-                Row {
-                    if (file.isNotBlank())
-                        Link("移除图片", !state.busy) {
-                            vm.run {
-                                send(deleteFilesId, file)
-                                file = ""
-                            }
+            if (chooseMode)
+                AlertDialog(
+                    onDismissRequest = { chooseMode = false },
+                    title = { Text("上条消息还在回答") },
+                    text = { Text("排队会保留当前回答。立即发送会停止本次回答，并取消本会话中还在排队的消息。") },
+                    confirmButton = {
+                        Link("排队发送") {
+                            chooseMode = false
+                            sendMessage("queue")
                         }
-                    if (edit != null)
-                        Link("取消编辑", !state.busy) {
-                            edit = null
-                            text = beforeEdit
-                            file = beforeEditFile
-                            beforeEditFile = ""
-                            beforeEdit = ""
+                    },
+                    dismissButton = {
+                        Link("中断并发送") {
+                            chooseMode = false
+                            sendMessage("interrupt")
                         }
-                }
+                    },
+                )
+            Attachments(vm, files) { id ->
+                if (!state.busy)
+                    vm.run {
+                        if (
+                            edit?.get("file_ids")?.jsonArray?.any {
+                                it.jsonPrimitive.content == id
+                            } != true
+                        )
+                            send(deleteFilesId, id)
+                        files = files - id
+                    }
+            }
+            Row {
+                if (edit != null)
+                    Link("取消编辑", !state.busy) {
+                        edit = null
+                        text = beforeEdit
+                        files = beforeEditFiles
+                        beforeEditFiles = emptyList<String>()
+                        beforeEdit = ""
+                    }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    enabled = !state.busy,
+                    enabled = !state.busy && files.size < 10,
                     onClick = {
                         picker.launch(
                             androidx.activity.result.PickVisualMediaRequest(
@@ -426,7 +491,7 @@ private fun ColumnScope.ThreadView(
                 ) {
                     Icon(
                         Icons.Outlined.AddPhotoAlternate,
-                        if (file.isEmpty()) "添加图片" else "更换图片",
+                        if (files.isEmpty()) "添加图片" else "继续添加图片",
                         tint = pine,
                     )
                 }
@@ -465,7 +530,7 @@ private fun ColumnScope.ThreadView(
                             disabledContainerColor = paper,
                             disabledContentColor = muted,
                         ),
-                    onClick = ::sendMessage,
+                    onClick = { sendMessage() },
                 ) {
                     Icon(
                         Icons.Rounded.ArrowUpward,

@@ -26,7 +26,12 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
 @Composable
-fun Notices(vm: ClientModel, go: (String) -> Unit) {
+fun Notices(
+    vm: ClientModel,
+    go: (String) -> Unit,
+    demo: Boolean,
+    openCare: (String, String) -> Unit,
+) {
     val ctx = LocalContext.current
     val permission =
         rememberLauncherForActivityResult(RequestPermission()) { granted ->
@@ -90,15 +95,21 @@ fun Notices(vm: ClientModel, go: (String) -> Unit) {
                                     vm.run {
                                         val detail = get(getNotificationsId, n.id).obj()
                                         send(postNotificationsIdRead, n.id)
-                                        go(
-                                            when (detail.str("category")) {
-                                                "care" -> "chat"
-                                                "schedule" -> "schedule"
-                                                "activity",
-                                                "achievement" -> "explore"
-                                                else -> "profile"
-                                            }
-                                        )
+                                        if (detail.str("category") == "care") {
+                                            val room = detail.str("conversation_id")
+                                            val message = detail.str("message_id")
+                                            if (room.isBlank() || message.isBlank())
+                                                vm.notice("原消息已失效")
+                                            else openCare(room, message)
+                                        } else
+                                            go(
+                                                when (detail.str("category")) {
+                                                    "schedule" -> "schedule"
+                                                    "activity",
+                                                    "achievement" -> "explore"
+                                                    else -> "profile"
+                                                }
+                                            )
                                     }
                                 }
                                 Confirm("删除提醒", "对话内容会保留。") {
@@ -122,40 +133,67 @@ fun Notices(vm: ClientModel, go: (String) -> Unit) {
             Load(vm, getCareSettings) { r ->
                 val s = r.obj()
                 var enabled by remember(s) { mutableStateOf(s.flag("enabled")) }
+                val known = s["types"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }.toSet()
+                val options = remember { mutableStateListOf<String>() }
+                LaunchedEffect(known) { options.addAll(known - options.toSet()) }
+                var types by remember(known) { mutableStateOf(known) }
+                val available = if (demo) (careLabels.keys + known).toList() else options.toList()
                 var limit by remember(s) { mutableStateOf(s.str("daily_limit")) }
                 var gap by remember(s) { mutableStateOf(s.str("min_gap_min")) }
                 var start by remember(s) { mutableStateOf(s.str("quiet_start")) }
                 var end by remember(s) { mutableStateOf(s.str("quiet_end")) }
                 Panel {
                     Toggle("接收主动关怀", enabled) { enabled = it }
+                    if (available.isNotEmpty()) {
+                        Heading("关怀类型")
+                        available.forEach { type ->
+                            Toggle(careLabels[type] ?: type, type in types) {
+                                types = if (it) types + type else types - type
+                            }
+                        }
+                    } else Hint("暂无可选关怀类型，已有提醒仍可在消息中心查看。")
                     Field("每天最多几次", limit) { limit = it }
                     Field("间隔分钟", gap) { gap = it }
                     Field("免打扰开始 HH:mm", start) { start = it }
                     Field("免打扰结束 HH:mm", end) { end = it }
-                    Primary("保存设置", start.isBlank() == end.isBlank()) {
+                    val valid = validCare(limit, gap, start, end)
+                    if (!valid) Hint("次数和间隔请填非负整数，免打扰时间请成对填写，如 23:00 和 07:00，或同时留空。")
+                    if (enabled && (types.isEmpty() || limit == "0"))
+                        Hint("未选择类型或每日次数为零时，不会收到主动关怀。")
+                    Primary("保存设置", valid && types.size <= 20) {
                         vm.run {
                             send(
                                 patchCareSettings,
                                 body =
                                     obj(
-                                        "enabled" to enabled,
-                                        "daily_limit" to limit.toInt(),
-                                        "min_gap_min" to gap.toInt(),
-                                        "quiet_start" to start.ifBlank { null },
-                                        "quiet_end" to end.ifBlank { null },
-                                    ),
+                                            "enabled" to enabled,
+                                            "daily_limit" to limit.toInt(),
+                                            "min_gap_min" to gap.toInt(),
+                                            "quiet_start" to start.ifBlank { null },
+                                            "quiet_end" to end.ifBlank { null },
+                                        )
+                                        .let {
+                                            if (types == known) it
+                                            else it.with("types" to types.sorted())
+                                        },
                             )
                             vm.notice("设置已保存")
                         }
                     }
-                    Link(if (s.containsKey("paused_until")) "恢复关怀" else "暂停一天") {
+                    val paused =
+                        runCatching {
+                                java.time.OffsetDateTime.parse(s.str("paused_until"))
+                                    .isAfter(java.time.OffsetDateTime.now())
+                            }
+                            .getOrDefault(false)
+                    Link(if (paused) "恢复关怀" else "暂停一天") {
                         vm.run {
                             send(
                                 patchCareSettings,
                                 body =
                                     obj(
                                         "paused_until" to
-                                            if (s.containsKey("paused_until")) null
+                                            if (paused) null
                                             else java.time.OffsetDateTime.now().plusDays(1)
                                     ),
                             )
@@ -199,3 +237,10 @@ fun Notices(vm: ClientModel, go: (String) -> Unit) {
         }
     }
 }
+
+private val careLabels = mapOf("break" to "课间休息", "activity_end" to "行动结束回顾", "daily" to "日常问候")
+private val clock = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+
+internal fun validCare(limit: String, gap: String, start: String, end: String) =
+    listOf(limit, gap).all { (it.toIntOrNull() ?: -1) >= 0 } &&
+        ((start.isBlank() && end.isBlank()) || (clock.matches(start) && clock.matches(end)))

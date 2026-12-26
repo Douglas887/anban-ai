@@ -42,12 +42,16 @@ fun Profile(vm: ClientModel, go: (String) -> Unit, editBasics: Boolean = false) 
                         Modifier.size(56.dp).background(pine, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            name.take(1).uppercase(),
-                            color = Color.White,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        val avatar = profile.str("avatar_file_id")
+                        if (avatar.isNotBlank())
+                            Picture(vm, avatar, Modifier.size(56.dp).clip(CircleShape))
+                        else
+                            Text(
+                                name.take(1).uppercase(),
+                                color = Color.White,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
                     }
                     Column(Modifier.weight(1f)) {
                         Heading(name)

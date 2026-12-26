@@ -23,7 +23,9 @@ import com.anban.data.ClientModel
 import com.anban.designsystem.*
 import com.anban.model.*
 import com.anban.network.Op.*
+import com.anban.network.uploadImage
 import java.util.Locale
+import kotlinx.serialization.json.*
 
 private enum class Editor(val title: String) {
     Basics("个人资料"),
@@ -174,6 +176,7 @@ private val grades = listOf("大一", "大二", "大三", "大四", "大五", "�
 @Composable
 private fun ColumnScope.Basics(vm: ClientModel, profile: Obj, saved: () -> Unit) {
     var fields by remember(profile) { mutableStateOf(empty) }
+    var avatar by remember(profile) { mutableStateOf<android.graphics.Bitmap?>(null) }
     fun read(key: String) = if (key in fields) fields.str(key) else profile.str(key)
     fun edit(key: String, text: String) {
         fields =
@@ -190,15 +193,38 @@ private fun ColumnScope.Basics(vm: ClientModel, profile: Obj, saved: () -> Unit)
         vm,
         "所有内容都可以选填",
         "保存资料",
-        fields.isNotEmpty() && (!other || grade.isNotBlank()),
+        (fields.isNotEmpty() || avatar != null) && (!other || grade.isNotBlank()),
         {
             vm.run {
-                send(patchUsersMeProfile, body = fields)
+                val image = avatar
+                var body = fields
+                if (image != null) {
+                    val config =
+                        get(getFilesConfig).rows().firstOrNull { it.str("purpose") == "avatar" }
+                            ?: throw com.anban.common.ApiError(15004)
+                    val bytes = avatarBytes(image)
+                    if (
+                        config["mime_types"]?.jsonArray?.contains(JsonPrimitive("image/jpeg")) !=
+                            true
+                    )
+                        throw com.anban.common.ApiError(15004)
+                    if (bytes.size > config.num("max_bytes")) throw com.anban.common.ApiError(15002)
+                    body =
+                        body.with(
+                            "avatar_file_id" to api.uploadImage("avatar", bytes, "image/jpeg")
+                        )
+                }
+                send(patchUsersMeProfile, body = body)
                 saved()
             }
         },
     ) {
         Field("昵称", read("nickname")) { if (it.length <= 64) edit("nickname", it) }
+        AvatarPicker(avatar, read("avatar_file_id")) { next ->
+            avatar = next
+            if (next == null) edit("avatar_file_id", "")
+            else fields = Obj(fields - "avatar_file_id")
+        }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("年级", fontWeight = FontWeight.Bold)
             grades.chunked(4).forEach { row ->

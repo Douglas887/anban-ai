@@ -40,32 +40,57 @@ class Repository(
         query: Map<String, String> = emptyMap(),
     ): Obj = api.call(CallSpec(op, id, body, query)).obj()
 
-    suspend fun photo(uri: Uri, purpose: String): String =
+    suspend fun photos(
+        uris: List<Uri>,
+        purpose: String,
+        existing: List<String> = emptyList(),
+    ): List<String> =
         withContext(Dispatchers.IO) {
             val config =
                 get(getFilesConfig).rows().firstOrNull { it.str("purpose") == purpose }
                     ?: throw ApiError(15004)
+            val selected = uris.distinct()
+            if (
+                selected.isEmpty() ||
+                    existing.size + selected.size > minOf(10, config.num("max_files"))
+            )
+                throw ApiError(15002)
             val resolver = context.contentResolver
-            val mime = resolver.getType(uri) ?: throw ApiError(15004)
-            if (config["mime_types"]?.jsonArray?.contains(JsonPrimitive(mime)) != true)
-                throw ApiError(15004)
-            val bytes =
-                (resolver.openInputStream(uri) ?: throw ApiError(15004)).use { input ->
-                    val out = ByteArrayOutputStream()
-                    val chunk = ByteArray(8192)
-                    while (true) {
-                        val n = input.read(chunk)
-                        if (n < 0) break
-                        if (out.size() + n > config.num("max_bytes")) throw ApiError(15002)
-                        out.write(chunk, 0, n)
-                    }
-                    out.toByteArray()
+            var remaining = 40 * 1024 * 1024
+            for (id in existing) remaining -= get(getFilesId, id).obj().num("size_bytes")
+            val uploaded = mutableListOf<String>()
+            try {
+                for (uri in selected) {
+                    val mime = resolver.getType(uri) ?: throw ApiError(15004)
+                    if (config["mime_types"]?.jsonArray?.contains(JsonPrimitive(mime)) != true)
+                        throw ApiError(15004)
+                    val bytes =
+                        (resolver.openInputStream(uri) ?: throw ApiError(15004)).use { input ->
+                            val out = ByteArrayOutputStream()
+                            val chunk = ByteArray(8192)
+                            while (true) {
+                                val n = input.read(chunk)
+                                if (n < 0) break
+                                if (out.size() + n > minOf(remaining, config.num("max_bytes")))
+                                    throw ApiError(15002)
+                                out.write(chunk, 0, n)
+                            }
+                            out.toByteArray()
+                        }
+                    remaining -= bytes.size
+                    uploaded.add(api.uploadImage(purpose, bytes, mime))
                 }
-            api.uploadImage(purpose, bytes, mime)
+                existing + uploaded
+            } catch (error: Exception) {
+                for (id in uploaded) {
+                    currentCoroutineContext().ensureActive()
+                    runCatching { send(deleteFilesId, id) }
+                }
+                throw error
+            }
         }
 
     suspend fun follow(task: Pending, show: (Answer) -> Unit) {
-        tasks.save(task)
         var answer = Answer()
         var attempts = 0
         while (answer.status == "running") {
