@@ -270,10 +270,11 @@ internal fun uploadRequest(base: HttpUrl, target: Obj, bytes: ByteArray, mime: S
     val dst = if (local) requireNotNull(base.resolve(raw)) else raw.toHttpUrl()
     require(dst.username.isEmpty() && dst.password.isEmpty() && dst.fragment == null)
     if (local) {
-        require(
-            dst.isHttps ||
-                (base.host == "localhost" && dst.host == base.host && dst.port == base.port)
-        )
+        val endpoint = requireNotNull(base.resolve("/" + Op.postFilesUpload.path))
+        require(dst.isHttps || dst.host == "localhost")
+        require(dst.scheme == endpoint.scheme && dst.host == endpoint.host && dst.port == endpoint.port)
+        require(dst.encodedPath == endpoint.encodedPath && method == Op.postFilesUpload.method)
+        require(dst.querySize == 2)
         require(dst.queryParameterValues("file_id") == listOf(id))
         require(!dst.queryParameterValues("upload_token").singleOrNull().isNullOrBlank())
     } else require(target.str("mode") == "cos" && dst.isHttps)
@@ -293,7 +294,8 @@ internal fun uploadRequest(base: HttpUrl, target: Obj, bytes: ByteArray, mime: S
             }
             .build()
     // OkHttp uses the body's media type even when Content-Type was explicitly supplied.
-    val type = headers["Content-Type"] ?: if (local) "application/octet-stream" else mime
+    if (local) require(headers.values("Content-Type") == listOf("application/octet-stream"))
+    val type = headers["Content-Type"] ?: mime
     return Request.Builder()
         .url(dst)
         .headers(headers)

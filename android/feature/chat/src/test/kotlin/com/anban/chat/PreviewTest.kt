@@ -165,10 +165,12 @@ class PreviewTest {
                 "view_timetable",
                 "https://example.org",
                 "explore",
+                "view_memory",
+                "unknown",
                 null,
             )
         assertEquals(
-            listOf("timetable", "health", "edit-profile"),
+            listOf("timetable", "schedule", "health", "edit-profile", "explore", "memory"),
             shortcuts(obj("actions" to actions)).map { it.route },
         )
         assertTrue(shortcuts(obj("actions" to "view_timetable")).isEmpty())

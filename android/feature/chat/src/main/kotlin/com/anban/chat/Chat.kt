@@ -91,6 +91,7 @@ fun Chat(vm: ClientModel, go: (String) -> Unit, workspace: ChatWorkspace) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    TextButton({ go("memory") }) { Text("记忆", fontSize = 14.sp) }
                     TextButton({
                         topic = ""
                         manage = true
@@ -552,8 +553,13 @@ private val prompts =
         ),
         listOf(
             "想听首歌，换个心情" to Icons.Outlined.Headphones,
-            "陪我梳理一下今天的安排" to Icons.Outlined.Event,
+            "今天有什么日程？" to Icons.Outlined.Event,
             "给我一个画画的灵感" to Icons.Outlined.Palette,
+        ),
+        listOf(
+            "下节课前能做什么？" to Icons.Outlined.Spa,
+            "明天下午三点安排十分钟摄影" to Icons.Outlined.PhotoCamera,
+            "查一下我的成长统计" to Icons.Outlined.Event,
         ),
     )
 

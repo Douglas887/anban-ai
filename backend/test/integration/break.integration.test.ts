@@ -12,6 +12,11 @@ import {it,expect} from 'vitest';
 import {Infrastructure} from '../../src/infra';
 import {AuthService} from '../../src/auth/service';
 import {MysqlStore} from '../../src/database/store';
+import {AiJobs} from '../../src/ai/jobs';
+import {NotificationService} from '../../src/notifications/service';
+import {CareService} from '../../src/notifications/care';
+import {actionSources,installActionCare} from '../../src/notifications/action-care';
+import {ToolCards} from '../../src/tools/cards';
 import {ChatService} from '../../src/chat/service';
 import {ActivityService} from '../../src/activity/service';
 import {CalendarService} from '../../src/calendar/service';
@@ -56,13 +61,14 @@ it('five-minute chat creates a real recommendation, tracks active time and recor
   AI_TOOLS_SERVICE_SECRET:randomBytes(48).toString('hex')})!;
  const profiles=new ProfileService(infra.db,auth,infra.redis,feedback);
  const tools=new ToolsService(config,chat,new ToolQueries(profiles,new HealthService(infra.db,auth),calendar,activity,memory,feedback));
+ chat.toolCards=new ToolCards(tools);
  chat.toolScopeGuard=(tx,user,task)=>tools.verifyTaskScope(tx,user,task);
  const app=await NestFactory.create(createModule(auth,profiles,undefined,undefined,calendar,chat,undefined,memory,activity,feedback,undefined,tools),{logger:false});
  try{
   configure(app);await app.listen(0,'127.0.0.1');
   const base=await app.getUrl()+'/api/v1';
   if(process.env.ANBAN_BREAK_INTEROP==='1'){
-   bridge=await startBreakAi(new URL(base).port,config,(id,attempt)=>tools.chatAuthority(id,attempt,true));
+   bridge=await startBreakAi(new URL(base).port,config,(id,attempt)=>tools.chatAuthority(id,attempt,true,true,true));
   }
   const register=async(username:string)=>(await auth.register({username,password:'isolated-break-password',device_id:'phone',device_name:'Android'})).access_token;
   const token=await register('BreakOwner01'),other=await register('BreakOther01');
@@ -79,6 +85,37 @@ it('five-minute chat creates a real recommendation, tracks active time and recor
     await new Promise(r=>setTimeout(r,30));
    }
    throw Error('generation timeout');
+  }
+  if(bridge){
+   for(const [phrase,type] of [['帮我安排明天下午两点到三点开组会','schedule_card'],['明天下午三点安排十分钟摄影','schedule_card'],['把明天的组会改到下午四点','schedule_card'],['删除明天的组会','schedule_card'],['把我的昵称改为安安','profile_card'],['请记住我喜欢晨跑','memory_card'],['把每日关怀上限改为2次','profile_card']]){
+    const answer=await ask(phrase);
+    expect(answer.state,phrase).toBe('completed');
+    const preview=answer.result.blocks.find((b:any)=>b.type===type);
+    expect(preview,phrase).toMatchObject({action_id:expect.any(String),action_version:1});
+    if(phrase==='明天下午三点安排十分钟摄影'){
+     const event=preview.data.fields.event.after;
+     expect(event.title).toBe('摄影');
+     expect(Date.parse(event.end)-Date.parse(event.start)).toBe(600000);
+    }
+    const confirm=phrase.startsWith('帮我安排');
+    const count=()=>infra.db.personal_events.count({where:{title:'组会'}});
+    if(confirm)expect(await count()).toBe(0);
+    const path='/message-actions/'+preview.action_id+(confirm?'/confirm':'/reject');
+    const key=randomUUID();
+    await call(path,{version:1},200,key);
+    await call(path,{version:1},200,key);
+    if(confirm)expect(await count()).toBe(1);
+   }
+   for(const [question,name] of [['今天有什么空档？','get_free_time'],['现在是否免打扰','get_current_scene'],['请根据我的兴趣推荐活动','get_user_preferences']]){
+    const queried=await ask(question);
+    expect(queried.state).toBe('completed');
+    const grant=await infra.db.ai_tool_grants.findFirstOrThrow({where:{task_id:queried.id}});
+    expect(grant.tools).toContain(name);
+    expect(grant.allow_details).toBe(false);
+    const calls=await infra.db.ai_tool_calls.findMany({where:{grant_id:grant.id}});
+    expect(calls.map(c=>c.tool_name),question).toContain(name);
+    expect(calls.length).toBeLessThanOrEqual(3);
+   }
   }
   const invalid=await ask('无效候选');
   expect(invalid.result.blocks.map((b:any)=>b.type)).toEqual(['text','text','text']);
@@ -104,12 +141,34 @@ it('five-minute chat creates a real recommendation, tracks active time and recor
   expect(await call(accept,plan,200,key)).toEqual(a);
   expect(a).toMatchObject({recommendation_id:id,status:'accepted',planned_minutes:5});
   const path='/actions/'+a.id+'/';
+  const actor=await auth.authorize(token);
+  const care=new CareService(infra.db,auth,calendar,memory,feedback,actionSources,undefined,()=>new Date(now));
+  await installActionCare(care,activity);
+  const notices=new NotificationService(infra.db,auth);
+  await notices.patch(token,{enabled:true,types:['action_due'],quiet_start:null,quiet_end:null},randomUUID());
+  const reminders=()=>infra.db.care_tasks.findMany({where:{user_id:actor.id},orderBy:{due_at:'asc'}});
+  if(bridge){
+   const jobs=new AiJobs(bridge.provider.config);
+   const ctx={user:actor.id,timezone:'Asia/Shanghai',scene:{scene:'free_time',muted:false,until:new Date(Date.now()+900000).toISOString()}};
+   const decision=await jobs.evaluate(ctx,'action_due') as any;
+   expect(decision).toMatchObject({send:true,reason_code:'action_follow_up'});
+   expect(await jobs.generate(ctx,decision.reason_code)).toMatchObject({blocks:[{type:'text'}]});
+   expect(await jobs.summary(actor.id,ctx.timezone,[{seq:1,role:'user',text:'你好'}],new AbortController().signal)).toBe('仅本轮摘要');
+   expect(await jobs.evaluate({user:actor.id,timezone:'Asia/Shanghai',scene:{scene:'in_class',muted:true}},'action_due')).toMatchObject({send:false});
+  }
   a=await call(path+'start',{version:a.version});
+  expect(await reminders()).toHaveLength(1);
+  const initial=(await reminders())[0];
+  expect(+initial.due_at-now).toBe(300000);
   now+=120000;
   a=await call(path+'pause',{version:a.version});
   expect(a.elapsed_seconds).toBe(120);
+  expect(await care.access.user(actor.id,tx=>care.resolve(tx,actor.id,initial.source))).toBeNull();
   now+=60000;
   a=await call(path+'resume',{version:a.version});
+  expect(await reminders()).toHaveLength(2);
+  const resumed=(await reminders())[1];
+  expect(+resumed.due_at-now).toBe(180000);
   now+=180000;
   expect(await call(path+'progress')).toMatchObject({elapsed_seconds:300,status:'running'});
   await call(path+'complete',{version:a.version},400);
@@ -117,11 +176,31 @@ it('five-minute chat creates a real recommendation, tracks active time and recor
   a=await call(path+'complete',complete,200,ck);
   expect(a).toMatchObject({status:'completed',elapsed_seconds:300});
   expect(await call(path+'complete',complete,200,ck)).toEqual(a);
+  for(const task of await reminders()){
+   await care.process(task.id);
+   expect(await infra.db.care_tasks.findUnique({where:{id:task.id}})).toMatchObject({status:'cancelled'});
+  }
+  expect(await infra.db.notifications.count({where:{user_id:actor.id,kind:'care'}})).toBe(0);
   const entry={rating:4,allow_personalization:false},fk=randomUUID();
   const saved=await call(path+'feedback',entry,200,fk);
   expect(saved).toMatchObject({recommendation_id:id,outcome:'completed',entry});
   expect(await call(path+'feedback',entry,200,fk)).toEqual(saved);
   expect(await call('/growth/overview')).toMatchObject({completed:1,duration_seconds:300});
   expect(await infra.db.user_feedback.count({where:{recommendation_id:id}})).toBe(1);
+  if(bridge){
+   const jobs=new AiJobs(bridge.provider.config);
+   const denied=await ask('回顾我最近七天的活动反馈');
+   expect(await infra.db.ai_tool_grants.findFirst({where:{task_id:denied.id}})).toBeNull();
+   await profiles.patchSettings(token,randomUUID(),{feedback_use:true});
+   const analysisService=new FeedbackService(infra.db,auth,memory,undefined,jobs);
+   const updated=await analysisService.update(token,saved.id,{version:saved.version,entry:{text:'我喜欢摄影',allow_personalization:true}},randomUUID()) as any;
+   expect(await infra.db.feedback_analysis.findUnique({where:{feedback_id:updated.id}})).toMatchObject({classification:'preference'});
+   for(const [question,tool] of [['查一下我的成长统计','get_growth_overview'],['回顾我今天的行动记录','get_activity_history'],['回顾我最近七天的活动反馈','get_feedback_history']]){
+    const answer=await ask(question);
+    expect(answer.state,question).toBe('completed');
+    const grant=await infra.db.ai_tool_grants.findFirstOrThrow({where:{task_id:answer.id}});
+    expect(await infra.db.ai_tool_calls.count({where:{grant_id:grant.id,tool_name:tool}}),question).toBe(1);
+   }
+  }
  }finally{await bridge?.close();await app.close();await infra.close();}
 });

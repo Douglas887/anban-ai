@@ -37,8 +37,10 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
     var custom by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    fun recommend(description: String = "") {
-        val count = minutes.toIntOrNull()?.takeIf { it > 0 } ?: return
+    var descriptionInput by remember { mutableStateOf("") }
+    fun recommend(description: String = descriptionInput.trim()) {
+        val count = minutes.toIntOrNull()?.takeIf { it in 1..10080 } ?: return
+        descriptionInput = description
         focus.clearFocus()
         vm.run {
             var filters = obj("available_minutes" to count)
@@ -76,8 +78,14 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
                         }
                     }
                 }
+                Field("想做什么（选填）", descriptionInput) {
+                    if (it.length <= 2000) {
+                        descriptionInput = it
+                        recs = null
+                    }
+                }
                 if (recs == null)
-                    Primary("推荐活动", !state.busy && (minutes.toIntOrNull() ?: 0) > 0) { recommend() }
+                    Primary("推荐活动", !state.busy && (minutes.toIntOrNull() ?: 0) in 1..10080) { recommend() }
             }
             if (recs?.isEmpty() == true) Hint("暂时没有符合条件的活动")
             if (recs != null) Link("返回活动库") { recs = null }

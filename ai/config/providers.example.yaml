@@ -10,6 +10,17 @@ providers:
     timeout_seconds: 60
     max_retries: 2
 
+  bailian:
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    model: qwen4-max
+    api_key_env: DASHSCOPE_API_KEY
+    structured_mode: json_object
+    token_parameter: max_tokens
+    supports_temperature: true
+    stream_usage: false
+    timeout_seconds: 60
+    max_retries: 0
+
   custom:
     base_url: https://api.example.com/v1
     model: your-model-name

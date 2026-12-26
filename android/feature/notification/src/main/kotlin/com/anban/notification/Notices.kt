@@ -133,8 +133,8 @@ fun Notices(
             Load(vm, getCareSettings) { r ->
                 val s = r.obj()
                 var enabled by remember(s) { mutableStateOf(s.flag("enabled")) }
-                val known = s["types"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }.toSet()
-                val options = remember { mutableStateListOf<String>() }
+                val known = (s["types"] as? JsonArray).orEmpty().map { it.jsonPrimitive.content }.toSet()
+                val options = remember { mutableStateListOf("action_due") }
                 LaunchedEffect(known) { options.addAll(known - options.toSet()) }
                 var types by remember(known) { mutableStateOf(known) }
                 val available = if (demo) (careLabels.keys + known).toList() else options.toList()
@@ -144,14 +144,13 @@ fun Notices(
                 var end by remember(s) { mutableStateOf(s.str("quiet_end")) }
                 Panel {
                     Toggle("接收主动关怀", enabled) { enabled = it }
-                    if (available.isNotEmpty()) {
-                        Heading("关怀类型")
-                        available.forEach { type ->
-                            Toggle(careLabels[type] ?: type, type in types) {
-                                types = if (it) types + type else types - type
-                            }
+                    Heading("关怀类型")
+                    available.forEach { type ->
+                        Toggle(careLabels[type] ?: type, type in types) {
+                            types = if (it) types + type else types - type
                         }
-                    } else Hint("暂无可选关怀类型，已有提醒仍可在消息中心查看。")
+                    }
+                    if (!demo) Hint("行动结束关怀需服务端开放。暂停或完成行动会取消原提醒。")
                     Field("每天最多几次", limit) { limit = it }
                     Field("间隔分钟", gap) { gap = it }
                     Field("免打扰开始 HH:mm", start) { start = it }
@@ -238,7 +237,12 @@ fun Notices(
     }
 }
 
-private val careLabels = mapOf("break" to "课间休息", "activity_end" to "行动结束回顾", "daily" to "日常问候")
+private val careLabels = mapOf(
+    "break" to "课间休息",
+    "activity_end" to "行动结束回顾",
+    "daily" to "日常问候",
+    "action_due" to "行动预计结束时关怀",
+)
 private val clock = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 
 internal fun validCare(limit: String, gap: String, start: String, end: String) =

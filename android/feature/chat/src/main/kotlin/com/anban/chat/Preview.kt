@@ -13,6 +13,9 @@ internal enum class Shortcut(val wire: String, val label: String, val route: Str
     Timetable("view_timetable", "查看课表", "timetable"),
     Health("view_health", "查看健康状态", "health"),
     Profile("edit_profile", "编辑个人资料", "edit-profile"),
+    Memory("view_memory", "管理记忆", "memory"),
+    Explore("explore", "探索活动", "explore"),
+    Schedule("schedule", "查看日程", "schedule"),
 }
 
 internal fun shortcuts(data: Obj) =
@@ -167,6 +170,7 @@ private val labels =
             "occurrence_date" to "所选日期",
             "allow_conflict" to "允许时间重叠",
             "title" to "标题",
+            "location" to "地点",
             "start" to "开始",
             "end" to "结束",
             "timezone" to "时区",

@@ -7,6 +7,7 @@ import com.anban.network.Op.*
 import java.time.Instant
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.toList
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.*
 import org.junit.Assert.*
@@ -34,6 +35,35 @@ class BackendTest {
                 saved = value
             }
         }
+
+    @Test
+    fun signedLocalUploadUsesOnlyRawBytesAndRejectsUntrustedTargets() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val api = Backend("http://localhost:${server.port}/", store)
+            api.restore()
+            server.enqueue(reply(obj("file_id" to "abc")))
+            val target = obj(
+                "mode" to "local", "method" to "POST", "file_id" to "abc",
+                "expires_at" to Instant.now().plusSeconds(120).toString(),
+                "upload_url" to "http://localhost:${server.port}/api/v1/files/upload?file_id=abc&upload_token=t",
+                "headers" to obj("Content-Type" to "application/octet-stream")
+            )
+            val bytes = byteArrayOf(0, 1, 2, -1)
+            api.upload(target, bytes, "image/png")
+            val sent = server.takeRequest()
+            assertEquals("/api/v1/files/upload?file_id=abc&upload_token=t", sent.path)
+            assertNull(sent.getHeader("Authorization"))
+            assertEquals("application/octet-stream", sent.getHeader("Content-Type"))
+            assertArrayEquals(bytes, sent.body.readByteArray())
+            for (bad in listOf(target.with("upload_url" to "https://invalid.example/upload"),
+                               target.with("file_id" to "other"), target.with("method" to "GET"))) {
+                assertTrue(runCatching { api.upload(bad, bytes, "image/png") }.exceptionOrNull() is IllegalArgumentException)
+            }
+            assertEquals(1, server.requestCount)
+        }
+        Unit
+    }
 
     private fun reply(body: Obj) =
         MockResponse()
@@ -83,6 +113,37 @@ class BackendTest {
                 prepare.getHeader("Idempotency-Key"),
                 complete.getHeader("Idempotency-Key"),
             )
+        }
+    }
+
+    @Test
+    fun timetableUploadCompletesBeforeRecognitionReportsUnavailable() = runBlocking {
+        MockWebServer().use { server ->
+            val origin = "http://localhost:${server.port}"
+            val api = Backend(origin, store)
+            api.restore()
+            val file = obj("id" to "f1", "status" to "ready", "purpose" to "timetable")
+            server.enqueue(reply(target().with("upload_url" to origin + uploadPath)))
+            server.enqueue(reply(obj("file_id" to "f1")))
+            server.enqueue(reply(file))
+            server.enqueue(reply(file))
+            server.enqueue(MockResponse().setResponseCode(503).setBody("""{"code":20001}"""))
+
+            val id = api.uploadImage("timetable", byteArrayOf(1, 2), "image/png")
+            val body = obj("semester_id" to "term", "file_ids" to listOf(id))
+            val error = runCatching { api.call(CallSpec(postTimetableRecognize, body = body)) }
+                .exceptionOrNull()
+            assertEquals(20001, (error as ApiError).code)
+            assertEquals(5, server.requestCount)
+            val (prepare, upload, complete, read, recognize) = List(5) { server.takeRequest() }
+            val metadata = Json.parseToJsonElement(prepare.body.readUtf8()).obj()
+            assertEquals("timetable", metadata.str("purpose"))
+            assertEquals(uploadPath, upload.path)
+            assertEquals("/api/v1/files/complete", complete.path)
+            assertEquals("/api/v1/files/f1", read.path)
+            assertEquals("/api/v1/timetable/recognize", recognize.path)
+            assertEquals(body.toString(), recognize.body.readUtf8())
+            assertNotNull(recognize.getHeader("Idempotency-Key"))
         }
     }
 
@@ -154,6 +215,12 @@ class BackendTest {
         assertEquals("q-sign-algorithm=example", req.header("Authorization"))
         listOf(
                 cos.with("upload_url" to "http://files.example.org/object"),
+                target().with("upload_url" to "https://other.example.org$uploadPath"),
+                target().with("upload_url" to "https://api.example.org:8443$uploadPath"),
+                target().with("upload_url" to uploadPath.replace("/upload?", "/other?")),
+                target().with("upload_url" to "$uploadPath&extra=1"),
+                target().with("method" to "PUT"),
+                target().with("headers" to obj("Content-Type" to "image/jpeg")),
                 target().with("upload_url" to "/files/upload?file_id=f1"),
                 target().with("file_id" to "wrong"),
                 target().with("expires_at" to Instant.EPOCH.toString()),

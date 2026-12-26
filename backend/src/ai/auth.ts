@@ -1,7 +1,7 @@
 import {SignJWT} from 'jose';
 import {AiConfig} from './config';
 import {scopeSchema,TaskScope} from '../tools/auth';
-export type TaskAuthority={sub:string;task_id:string;grant_version:number;expires_at:number;scope?:TaskScope};
+export type TaskAuthority={sub:string;task_id:string;grant_version:number;expires_at:number;scope?:TaskScope;semester_id?:string;activity_reference?:{id:string;minutes:number}};
 export type AuthorizeTask=(task:string,attempt:number)=>Promise<TaskAuthority>;
 const bytes=(s:string)=>new TextEncoder().encode(s);
 export async function serviceToken(c:AiConfig){return new SignJWT({}).setProtectedHeader({alg:'HS256'}).setIssuer(c.issuer).setAudience(c.audience).setSubject(c.caller).setIssuedAt().setExpirationTime(Math.floor(Date.now()/1000)+120).sign(bytes(c.serviceSecret));}

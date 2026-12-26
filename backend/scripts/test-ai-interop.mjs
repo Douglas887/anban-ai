@@ -12,7 +12,11 @@ const {serviceToken,taskToken}=require('../dist/ai/auth.js');
 const backend=fileURLToPath(new URL('..',import.meta.url)),ai=resolve(backend,'../ai');
 const python=process.env.ANBAN_INTEROP_PYTHON||resolve(ai,process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python');
 const serviceSecret=randomBytes(48).toString('hex'),taskSecret=randomBytes(48).toString('hex');
-const child=spawn(python,[resolve(backend,'test/fixtures/ai_service.py')],{cwd:ai,windowsHide:true,env:{...process.env,PYTHONPATH:ai,PYTHONUTF8:'1',AI_SERVICE_SECRET:serviceSecret,AI_TASK_SECRET:taskSecret,AI_LLM_ENABLED:'false',AI_TOOLS_BASE_URL:'',AI_TOOLS_SERVICE_TOKEN:'',AI_TIMETABLE_MODEL:'',AI_TIMETABLE_IMAGE_HOSTS:'',AI_ISSUER:'anban-backend',AI_CALLER:'anban-backend',AI_AUDIENCE:'anban-ai'},stdio:['ignore','pipe','pipe']});
+const child=spawn(python,[resolve(backend,'test/fixtures/ai_service.py')],{cwd:ai,windowsHide:true,env:{
+ ...process.env,PYTHONPATH:ai,PYTHONUTF8:'1',AI_SERVICE_SECRET:serviceSecret,AI_TASK_SECRET:taskSecret,
+ AI_LLM_ENABLED:'false',AI_TOOLS_BASE_URL:'',AI_TOOLS_SERVICE_TOKEN:'',AI_TOOLS_SERVICE_SECRET:'',
+ AI_TIMETABLE_MODEL:'',AI_TIMETABLE_IMAGE_HOSTS:'',AI_ISSUER:'anban-backend',AI_CALLER:'anban-backend',AI_AUDIENCE:'anban-ai',
+},stdio:['ignore','pipe','pipe']});
 let timeout;
 try{
  const port=await new Promise((resolve,reject)=>{let output='';timeout=setTimeout(()=>reject(Error('Python fixture startup timeout')),20000);child.once('error',()=>reject(Error('Python fixture could not start; check ai/.venv or ANBAN_INTEROP_PYTHON')));child.once('exit',()=>reject(Error('Python fixture exited during startup')));child.stdout.on('data',chunk=>{output+=chunk;if(output.length>4096)return reject(Error('Unexpected fixture output'));const match=/INTEROP_PORT=(\d+)/.exec(output);if(match)resolve(Number(match[1]));});});clearTimeout(timeout);

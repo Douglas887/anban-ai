@@ -4,11 +4,11 @@ import {Queue,Worker,Job} from 'bullmq';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {ApiError} from '../auth/store';
-import {CalendarAccess,Tx,json,canonical,missing,conflict} from './access';
+import {Actor,CalendarAccess,Tx,json,canonical,missing,conflict} from './access';
 import {CourseItem,TermInput,courseSchema,courseItemSchema} from './schemas';
 import {TermData,Occurrence,expandCourses,conflictingCourseIds} from './engine';
 import {addDays,midnight} from '../health/time';
-export type RecognizeContext={user_id:string;semester_id:string;semester:TermInput;courses:CourseItem[];files:{id:string;mime:string;storage:string;object_key:string;size_bytes:number}[]};
+export type RecognizeContext={actor:Actor;semester_version:number;user_id:string;semester_id:string;semester:TermInput;courses:CourseItem[];files:{id:string;mime:string;storage:string;object_key:string;size_bytes:number}[]};
 export interface TimetableRecognizer{recognize(context:RecognizeContext,signal:AbortSignal):Promise<unknown>;}
 export const confirmSchema=z.object({import_id:z.string().min(1).max(36),version:z.number().int().min(1).max(2147483646),mode:z.enum(['merge','replace']),courses:z.array(courseItemSchema).max(300),remove_ids:z.array(z.string().min(1).max(36)).max(300).default([]),confirmed:z.literal(true)}).strict();
 export type ConfirmInput=z.infer<typeof confirmSchema>;
@@ -126,7 +126,7 @@ export class TimetableImports{
     if(task.attempts>=3)throw new ApiError(503,20001,'识别尝试次数已达到限制');
     const term=await this.verifyTask(tx,task,user),links=await tx.timetable_import_files.findMany({where:{task_id:task.id}}),files=await this.imageFiles(tx,user,links.map(f=>f.file_id));
     const next=task.attempts+1;await tx.timetable_import_tasks.update({where:{id:task.id},data:{attempts:next,status:'running',error_code:null}});
-    return {attempt:next,context:{user_id:user,semester_id:term.id,semester:term.details,courses:term.courses,files:files.map(f=>({id:f.id,mime:f.mime,storage:f.storage,object_key:f.object_key,size_bytes:Number(f.size_bytes)}))}};
+    return {attempt:next,context:{actor:{id:user,sessionId:task.requested_session_id,version:task.requested_auth_version},semester_version:term.version,user_id:user,semester_id:term.id,semester:term.details,courses:term.courses,files:files.map(f=>({id:f.id,mime:f.mime,storage:f.storage,object_key:f.object_key,size_bytes:Number(f.size_bytes)}))}};
    });
    if(!claim)return;attempt=claim.attempt;const result=await this.invoke(claim.context);
    await this.access.user(user,async tx=>{

@@ -104,13 +104,14 @@ class FiveMinutesTest {
         ui.onNodeWithContentDescription("消息中心").performClick()
         tap("关怀与设置")
         tap("日常问候")
+        tap("行动预计结束时关怀")
         ui.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextReplacement("25:30")
         ui.onNodeWithText("保存设置").assertIsNotEnabled()
         ui.onAllNodes(hasSetTextAction())[2].performTextReplacement("22:30")
         ui.onAllNodes(hasSetTextAction())[3].performScrollTo().performTextReplacement("07:00")
         tap("保存设置")
         ui.waitUntil(10000) { care().str("quiet_start") == "22:30" }
-        check(care()["types"] == value(listOf("break", "daily")))
+        check(care()["types"] == value(listOf("action_due", "break", "daily")))
     }
 
     @Test
@@ -295,6 +296,8 @@ class FiveMinutesTest {
         enterDemo()
         tap("换一组")
         ui.onNodeWithText("给我一个画画的灵感").assertExists()
+        tap("换一组")
+        ui.onNodeWithText("下节课前能做什么？").assertExists()
         tap("换一组")
         tap("还有五分钟，想拍照")
         ui.onNodeWithText("探索").performClick()

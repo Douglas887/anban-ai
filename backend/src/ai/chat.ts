@@ -1,9 +1,11 @@
+import {suggestedActions} from '../chat/protocol';
 import {activityCandidate} from '../activity/chat-cards';
 import {z} from 'zod';
 import {ChatContext,ChatProvider} from '../chat/generation';
 import {ApiError} from '../auth/store';
 import {AiConfig} from './config';
 import {AuthorizeTask,taskToken} from './auth';
+import {AiJobs} from './jobs';
 import {AiClient,Fetch} from './client';
 import {parseSse,protocolError} from './sse';
 import {scopeSchema} from '../tools/auth';
@@ -27,6 +29,10 @@ function mapBlock(raw:unknown,advertised:Set<string>,tools:string[],catalogRead:
   const data=textData.safeParse(b.data);if(!data.success)return protocolError();
   return {type:'block' as const,block_id:b.block_id,block_type:'text',data:data.data};
  }
+ if(b.type==='suggested_actions'){
+  const data=suggestedActions.safeParse(b.data);
+  return {type:'block' as const,block_id:b.block_id,block_type:b.type,data:data.success?data.data:{}};
+ }
  if(b.type==='activity_card'){
   const proposal=activityCandidate.safeParse(b.data);
   return {type:'block' as const,block_id:b.block_id,block_type:b.type,data:catalogRead&&proposal.success?proposal.data:{}};
@@ -41,21 +47,40 @@ function mapBlock(raw:unknown,advertised:Set<string>,tools:string[],catalogRead:
  return {type:'block' as const,block_id:b.block_id,block_type:b.type,data:{}};
 }
 export class AiChatProvider implements ChatProvider{
- readonly images=false;readonly client:AiClient;
- constructor(readonly config:AiConfig,readonly authorize:AuthorizeTask,request:Fetch=fetch){this.client=new AiClient(config,request);}
+ readonly images=true;readonly client:AiClient;
+ constructor(readonly config:AiConfig,readonly authorize:AuthorizeTask,request:Fetch=fetch,readonly summaries=false){this.client=new AiClient(config,request);}
  async *generate(context:ChatContext,signal:AbortSignal):AsyncGenerator<unknown>{
   const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;let body:ReadableStream<Uint8Array>|undefined;
   const cleanup=()=>{if(timer)clearTimeout(timer);signal.removeEventListener('abort',abort);controller.signal.removeEventListener('abort',cleanup);if(body&&!body.locked)void body.cancel().catch(()=>{});};
   const abort=()=>{controller.abort();cleanup();};signal.addEventListener('abort',abort,{once:true});controller.signal.addEventListener('abort',cleanup,{once:true});timer=setTimeout(abort,120000);timer.unref();
   try{
-   signal.throwIfAborted();if(context.images?.length)throw new ApiError(503,20001,'图片理解能力尚未接入');
+   signal.throwIfAborted();
    const capabilities=await this.client.discover(controller.signal);
+   const images=context.images;
+   if(images?.length){
+    const access=z.object({url:z.url({protocol:/^https$/}),expires_at:z.iso.datetime({offset:true})}).strict();
+    if(!capabilities.capabilities.image_understanding||images.length>Math.min(3,capabilities.max_images)||
+       !images.every(image=>access.safeParse(image).success&&Date.parse(image.expires_at)>Date.now()))
+     throw new ApiError(503,20001,'图片不可用或模型未启用图片理解');
+   }
    const authority=await this.authorize(context.task_id,context.attempt??0);controller.signal.throwIfAborted();if(authority.task_id!==context.task_id||authority.grant_version!==context.attempt)protocolError();
    const authorizedScope=scopeSchema.parse(authority.scope??{});
    const tools=capabilities.capabilities.tool_calling===true?authorizedScope.tools:[];
    clearTimeout(timer);timer=setTimeout(abort,Math.max(1,Math.min(authority.expires_at-Date.now(),120000)));timer.unref();
    const memories=context.memories?.map(({id,content,category,source,confirmed_at,valid_until,status,version})=>({id,content,category,source,confirmed_at,...(valid_until?{valid_until}:{}),status,version}));
-   const request={context:{task_id:context.task_id,now:context.now,timezone:context.timezone,tools,...(memories?{memories}:{})},history:context.history.filter(turn=>turn.text.trim()).map(({role,text})=>({role,text})),input:{role:'user',text:context.input.text}};
+   let summary:string|undefined;
+   const skipHistory=/(?:不要|别|不用|禁止|忽略|忘掉|忘记|不参考).{0,12}(?:之前|历史|记忆|前面|过去|以前|记录)/u.test(context.input.text);
+   if(this.summaries&&context.prior?.length&&!images?.length&&!skipHistory&&!tools.some(t=>t.startsWith('preview_'))){
+    try{
+     summary=await new AiJobs(this.config,this.client.request).summary(authority.sub,context.timezone,context.prior,controller.signal);
+    }catch{controller.signal.throwIfAborted();}
+    await this.authorize(context.task_id,context.attempt??0);
+   }
+   const references=capabilities.capabilities.chat_references===true?{
+    ...(tools.includes('get_timetable')&&authority.semester_id?{semester_id:authority.semester_id}:{}),
+    ...(tools.includes('preview_activity_schedule')&&authority.activity_reference?{activity_reference:authority.activity_reference}:{})
+   }:{};
+   const request={...references,...(summary?{summary}:{}),context:{task_id:context.task_id,now:context.now,timezone:context.timezone,tools,...(memories&&!skipHistory?{memories}:{})},history:(skipHistory?[]:context.history).filter(turn=>turn.text.trim()).map(({role,text})=>({role,text})),input:{role:'user',text:context.input.text,...(images?.length?{images}:{})}};
    const response=await this.client.call('chat',controller.signal,request,await taskToken(this.config,authority));body=response.body??undefined;
    if(!body||!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream'))protocolError();
    let seq=0,started=false,catalogRead=false;const finalized=new Set<string>(),advertised=new Set(capabilities.block_types);

@@ -11,6 +11,11 @@ from anban_ai.llm.schemas import StreamEvent
 
 class FakeLLM:
     async def generate_structured(self, messages, schema, **kwargs):
+        properties = schema.get("properties", {})
+        if "opening" in properties:
+            return SimpleNamespace(data={key: value["enum"][0] for key, value in properties.items()})
+        if "summary" in properties:
+            return SimpleNamespace(data={"summary": "仅本轮摘要"})
         if os.getenv("ANBAN_TEST_TOOL_PORT"):
             return SimpleNamespace(data={"intents": ["recommend"], "items": []})
         return SimpleNamespace(data={"intents": ["chat"]})

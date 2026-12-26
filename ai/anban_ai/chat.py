@@ -42,6 +42,7 @@ from .recommendation.session import CHECK_IN, answering_check_in, continuing, pr
 from .recommendation.validation import checked_text, neutral_opening
 from .security import TaskGrant
 from .state import TurnState, local_now, overview
+from .previews import direct_reply
 from .tools import ToolsClient
 from .usage import MARKER, Usage, request_text
 from .vision import (
@@ -342,6 +343,16 @@ def stream_chat(
                 for item in finish([]):
                     yield item
                 return
+            if not usage.restricted:
+                async with asyncio.timeout(grant.exp - time()):
+                    preview = await direct_reply(body, question, grant, tools)
+                if preview is not None:
+                    reply, cards = preview
+                    parts.append(reply)
+                    yield frame("delta", {"block_id": block_id, "text": reply})
+                    for item in finish(cards):
+                        yield item
+                    return
             explanation_history = [] if usage.sources & {"history", "all"} else original_history
             previous = previous_requests(explanation_history, request)
             followup = bool(previous) and (

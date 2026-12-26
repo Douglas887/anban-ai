@@ -7,6 +7,9 @@ const event=z.discriminatedUnion('type',[
  z.object({type:z.literal('block'),block_id:blockId,block_type:z.string().min(1).max(40),data:z.unknown()}).passthrough(),
  z.object({type:z.literal('done')}).strict(),
 ]);
+export const suggestedActions=z.object({
+ actions:z.array(z.enum(['view_timetable','view_health','edit_profile','view_memory','explore','schedule'])).min(1).max(10)
+}).strict();
 export type CardBlock={block_id:string;type:'profile_card'|'memory_card'|'schedule_card';action_id:string;action_version:number;data:Record<string,unknown>};
 export type Block=ActivityBlock|CardBlock|{block_id:string;type:'text'|'suggested_actions';data:{text:string}|{actions:string[]}};
 export type Output={blocks:Block[];count:number;wireBytes:number};
@@ -22,7 +25,7 @@ export function applyEvent(state:Output,input:unknown,trusted?:CardBlock|Activit
   if(old&&old.type!=='text')return fail();
   block={block_id:e.block_id,type:'text',data:{text:((old?.data as {text?:string})?.text??'')+e.text}};
  }else{
-  const t=z.object({text:z.string().max(64000)}).strict().safeParse(e.data),s=z.object({actions:z.array(z.enum(['view_timetable','view_health','edit_profile'])).min(1).max(10)}).strict().safeParse(e.data);
+  const t=z.object({text:z.string().max(64000)}).strict().safeParse(e.data),s=suggestedActions.safeParse(e.data);
   block=trusted??(e.block_type==='text'&&t.success?{block_id:e.block_id,type:'text',data:t.data}:e.block_type==='suggested_actions'&&s.success?{block_id:e.block_id,type:'suggested_actions',data:s.data}:{block_id:e.block_id,type:'text',data:{text:'这部分内容暂不能验证，请通过对应功能查看或操作。'}});
  }
  const blocks=state.blocks.filter(b=>b.block_id!==block.block_id),index=state.blocks.findIndex(b=>b.block_id===block.block_id);
