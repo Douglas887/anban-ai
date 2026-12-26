@@ -1,0 +1,102 @@
+openapi: 3.1.0
+info:
+  title: 安伴 Android 直装更新（待开发）
+  version: 1.0.0
+servers:
+  - url: https://api.anbanhealth.top
+paths:
+  /api/v1/app/version:
+    get:
+      operationId: getAndroidAppVersion
+      summary: 匿名查询当前版本的更新策略
+      security: []
+      parameters:
+        - {in: query, name: platform, required: true, schema: {type: string, enum: [android]}}
+        - {in: query, name: channel, required: true, schema: {type: string, enum: [direct]}}
+        - {in: query, name: version_code, required: true, schema: {type: integer, minimum: 1}, example: 2}
+      responses:
+        '200':
+          description: 更新策略
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Result'}
+              examples:
+                disabled:
+                  value: {"code":0,"message":"success","request_id":"req_update_001","data":{"status":"disabled","min_supported_code":null,"release":null}}
+                current:
+                  value: {"code":0,"message":"success","request_id":"req_update_002","data":{"status":"current","min_supported_code":2,"release":null}}
+                optional:
+                  value: {"code":0,"message":"success","request_id":"req_update_003","data":{"status":"optional","min_supported_code":2,"release":{"version_code":3,"version_name":"1.1.1","notes":["修复登录后偶发的白屏","优化健康记录加载速度"],"size_bytes":40475034,"sha256":"abababababababababababababababababababababababababababababababab","download_url":"https://api.anbanhealth.top/releases/android/3/anban-3.apk","published_at":"2026-12-30T09:00:00+08:00"}}}
+                required:
+                  value: {"code":0,"message":"success","request_id":"req_update_004","data":{"status":"required","min_supported_code":3,"release":{"version_code":3,"version_name":"1.1.1","notes":["修复登录后偶发的白屏","优化健康记录加载速度"],"size_bytes":40475034,"sha256":"abababababababababababababababababababababababababababababababab","download_url":"https://api.anbanhealth.top/releases/android/3/anban-3.apk","published_at":"2026-12-30T09:00:00+08:00"}}}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '429':
+          description: 90007 请求过于频繁
+          headers:
+            Retry-After:
+              schema: {type: integer, minimum: 1}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500':
+          description: 90008 服务内部异常
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+components:
+  responses:
+    Invalid:
+      description: 90001 参数错误
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {code: 90001, message: 请求字段无效, data: null, request_id: req_bad}
+  schemas:
+    Result:
+      type: object
+      required: [code, message, request_id, data]
+      properties:
+        code: {type: integer, const: 0}
+        message: {type: string}
+        request_id: {type: string, minLength: 1}
+        data:
+          type: object
+          required: [status, min_supported_code, release]
+          oneOf:
+            - properties:
+                status: {type: string, const: disabled}
+                min_supported_code: {type: 'null'}
+                release: {type: 'null'}
+            - properties:
+                status: {type: string, const: current}
+                min_supported_code: {type: integer, minimum: 1}
+                release: {type: 'null'}
+            - properties:
+                status: {type: string, enum: [optional, required]}
+                min_supported_code: {type: integer, minimum: 1}
+                release: {$ref: '#/components/schemas/Release'}
+    Release:
+      type: object
+      required: [version_code, version_name, notes, size_bytes, sha256, download_url, published_at]
+      properties:
+        version_code: {type: integer, minimum: 1}
+        version_name: {type: string, minLength: 1}
+        notes:
+          type: array
+          minItems: 1
+          items: {type: string, minLength: 1}
+        size_bytes: {type: integer, format: int64, minimum: 1}
+        sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        download_url: {type: string, format: uri, pattern: '^https://[^/?#]+/releases/android/[0-9]+/anban-[0-9]+[.]apk$'}
+        published_at: {type: string, format: date-time}
+    Error:
+      type: object
+      required: [code, message, request_id, data]
+      properties:
+        code: {type: integer, enum: [90001, 90007, 90008]}
+        message: {type: string}
+        request_id: {type: string, minLength: 1}
+        data: {type: 'null'}
