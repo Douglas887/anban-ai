@@ -1,3 +1,5 @@
+plugins { kotlin("plugin.serialization") }
+
 dependencies {
     "api"(project(":core:model"))
     "api"(project(":core:common"))

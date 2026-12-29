@@ -45,6 +45,8 @@ import kotlinx.serialization.json.*
 
 @Singleton
 class Container @Inject constructor(app: Application) {
+    internal val version = app.version()
+    val updates = app.directUpdates(version.code)
     private val local = LocalStore(app)
     private val db =
         if (demo) Room.inMemoryDatabaseBuilder(app, Recovery::class.java).build()
@@ -53,7 +55,7 @@ class Container @Inject constructor(app: Application) {
 }
 
 @HiltViewModel
-class AppModel @Inject constructor(container: Container) : ClientModel(container.repository)
+class AppModel @Inject constructor(val container: Container) : ClientModel(container.repository)
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -62,7 +64,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { AnbanTheme { Root(vm) } }
+        setContent {
+            AnbanTheme {
+                val container = vm.container
+                Root(vm, container)
+                container.updates?.let { UpdateHost(it, container.version, this) }
+            }
+        }
     }
 }
 
@@ -78,7 +86,7 @@ private val icons =
     )
 
 @Composable
-private fun Root(vm: ClientModel) {
+private fun Root(vm: ClientModel, container: Container) {
     val state by vm.state.collectAsStateWithLifecycle()
     key(state.user.str("public_id")) {
         val nav = rememberNavController()
@@ -200,7 +208,7 @@ private fun Root(vm: ClientModel) {
                 when {
                     !configured -> Page("服务尚未配置", "当前联调版缺少业务后端地址。") {}
                     !state.ready -> CircularProgressIndicator()
-                    state.user.isEmpty() -> com.anban.auth.Auth(vm, demo)
+                    state.user.isEmpty() -> com.anban.auth.Auth(vm, demo, container.updates)
                     state.guide -> com.anban.onboarding.Guide(vm)
                     else ->
                         NavHost(
@@ -217,6 +225,7 @@ private fun Root(vm: ClientModel) {
                             composable("feedback") { com.anban.feedback.Feedback(vm, go) }
                             composable("memory") { com.anban.memory.Memory(vm, go) }
                             composable("profile") { com.anban.profile.Profile(vm, go) }
+                            composable("about") { About(container.version, container.updates) }
                             composable("health") { com.anban.health.Health(vm) }
                             composable("schedule") { com.anban.schedule.Schedule(vm) }
                             composable("timetable") {

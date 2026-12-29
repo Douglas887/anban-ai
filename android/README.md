@@ -21,6 +21,34 @@
 .\gradlew.bat :app:installLiveDebug "-PanbanApi=https://api.example.org"
 ```
 
+## 官网直装更新
+
+[对接文档](../docs/api/android-update.md)和[独立 OpenAPI](../docs/api/openapi-android-update.yaml)来自 dev 的 8a6c914。Android 侧默认关闭直装更新。所有构建都可在「我的 → 设置 → 关于安伴」查看系统读取的版本。仅显式启用的 liveRelease 包含检查入口、安装来源权限和更新专用 FileProvider。Demo 和 Debug 不查询更新服务。
+
+在本机 `local.properties` 或用户级 Gradle 属性中配置 `anbanStoreFile`、`anbanStorePassword`、`anbanKeyAlias`、`anbanKeyPassword`。工程已集成签名配置，无需再添加签名代码。将下例源站替换为经确认的 HTTPS 地址，保持源站不带路径。
+
+```powershell
+.\gradlew.bat :app:assembleLiveRelease "-PanbanDirectUpdates=true" "-PanbanApi=https://api.example.org" "-PanbanVersionCode=2" "-PanbanVersionName=1.1.0"
+```
+
+版本 2 和 3 是联调示例，正式发布前核对已分发的最大版本号和证书。旧版没有更新入口，首次需从原渠道手动覆盖。第二次使用相同包名、相同签名构建版本 3，将最终包交给发布人员按契约登记。不要将测试证书、APK、签名材料或本机配置提交到仓库。
+
+- 同意隐私政策后，登录前也可检查。匿名 GET 只带 platform、channel、version_code，检查失败不改登录态。自动检查成功后冷却 24 小时，失败退避 15 分钟，手动检查仍遵守 Retry-After。
+- 在隔离环境分别返回 disabled、current、optional 和 required。验证稍后再说、手动复查、强更返回键、前台重查与暂停解除。断网重启不得因旧的强更记录阻止使用。
+- 选择更新后，计费网络需再次确认。下载仅使用同源固定路径，校验大小、摘要、包名、版本、签名、系统版本和 ABI。检查安装前撤回、摘要变化、取消、拒绝安装来源授权与系统安装取消。只有新进程读到目标及以上版本才确认安装成功。
+- 业务后端的版本查询、发布管理和静态包托管由后端与发布人员提供。使用隔离测试服务的结果不代替 API 26、35 真机同签名覆盖及登录态保留验收。
+
+### 隔离验证记录
+
+在 Android 11（API 30）模拟器上使用独立包名 `com.anban.health.updatelab`、相同测试签名、本机 HTTPS 模拟服务及虚构说明。测试包名和本机 CA 仅由临时 Gradle 初始化脚本注入，未加入发布构建。两个测试 APK 均通过 apksigner 校验。
+
+| 测试版本 | versionCode | 测试 APK 的 SHA-256 |
+| --- | --- | --- |
+| 1.1.0 | 2 | `9ca88705c3c21bc9ffc484207f7ba161a1b77252c3a11056da1a91baaa066166` |
+| 1.1.1 | 3 | `7a354b641086c0f012a97e292a70af70754890eca2ddb2eaff31fac79c5d0b0d` |
+
+未登录用户勾选同意后弹出可选更新。已验证移动网络确认、下载后策略切换、强更返回键、暂停后解除、拒绝授权、授权导致进程重启、恢复已下载包、系统安装取消后继续。系统安装器完成覆盖后，PackageManager 读到 1.1.1（3），重开显示升级完成。测试服务未收到认证头或 Cookie。未接入正式发布服务，尚未验证真实账号数据保留。
+
 ## 分阶段验收
 
 | 阶段 | 入口和接口 | 验收方法 |
@@ -41,7 +69,7 @@
 ## 自动验证
 
 ```powershell
-.\gradlew.bat :core:network:testDebugUnitTest :core:testing:testDebugUnitTest :feature:chat:testDebugUnitTest
+.\gradlew.bat :core:network:testDebugUnitTest :core:data:testDebugUnitTest :core:testing:testDebugUnitTest :feature:chat:testDebugUnitTest
 .\gradlew.bat :feature:schedule:testDebugUnitTest :feature:notification:testDebugUnitTest
 .\gradlew.bat :app:connectedDemoDebugAndroidTest
 .\gradlew.bat :app:assembleDemoDebug :app:assembleLiveDebug

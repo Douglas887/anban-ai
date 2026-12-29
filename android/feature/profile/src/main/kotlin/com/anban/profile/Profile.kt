@@ -151,6 +151,9 @@ fun Profile(vm: ClientModel, go: (String) -> Unit, editBasics: Boolean = false) 
                 }
             }
         }
+        Fold(Icons.Outlined.Settings, "设置") {
+            MenuRow(Icons.Outlined.Info, "关于安伴", "应用版本") { go("about") }
+        }
         Confirm("退出登录", "清除这台设备上的会话和任务信息。") {
             vm.run {
                 try {
