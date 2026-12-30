@@ -24,7 +24,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
 @Composable
-fun Profile(vm: ClientModel, go: (String) -> Unit) {
+fun Profile(vm: ClientModel, go: (String) -> Unit, editBasics: Boolean = false) {
     val state by vm.state.collectAsStateWithLifecycle()
     var password by remember { mutableStateOf("") }
     var next by remember { mutableStateOf("") }
@@ -42,12 +42,16 @@ fun Profile(vm: ClientModel, go: (String) -> Unit) {
                         Modifier.size(56.dp).background(pine, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            name.take(1).uppercase(),
-                            color = Color.White,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        val avatar = profile.str("avatar_file_id")
+                        if (avatar.isNotBlank())
+                            Picture(vm, avatar, Modifier.size(56.dp).clip(CircleShape))
+                        else
+                            Text(
+                                name.take(1).uppercase(),
+                                color = Color.White,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
                     }
                     Column(Modifier.weight(1f)) {
                         Heading(name)
@@ -65,7 +69,7 @@ fun Profile(vm: ClientModel, go: (String) -> Unit) {
                     trackColor = Color.White.copy(.8f),
                 )
             }
-            ProfileEditors(vm, overview)
+            ProfileEditors(vm, overview, editBasics)
         }
         Panel {
             MenuRow(Icons.Outlined.Psychology, "记忆与偏好") { go("memory") }
@@ -146,6 +150,9 @@ fun Profile(vm: ClientModel, go: (String) -> Unit) {
                     vm.reset()
                 }
             }
+        }
+        Fold(Icons.Outlined.Settings, "设置") {
+            MenuRow(Icons.Outlined.Info, "关于安伴", "应用版本") { go("about") }
         }
         Confirm("退出登录", "清除这台设备上的会话和任务信息。") {
             vm.run {

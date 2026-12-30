@@ -86,7 +86,11 @@ fun Load(
 }
 
 @Composable
-fun Picture(vm: ClientModel, file: String) {
+fun Picture(
+    vm: ClientModel,
+    file: String,
+    modifier: Modifier = Modifier.fillMaxWidth().heightIn(max = 230.dp),
+) {
     Load(vm, getFilesIdAccess, file) { result ->
         val image =
             remember(result) {
@@ -95,6 +99,24 @@ fun Picture(vm: ClientModel, file: String) {
                     android.util.Base64.decode(url.substringAfter(','), 2)
                 else url.takeIf { it.startsWith("https://") }
             }
-        coil.compose.AsyncImage(image, "图片", Modifier.fillMaxWidth().heightIn(max = 230.dp))
+        coil.compose.AsyncImage(image, "图片", modifier)
     }
+}
+
+@Composable
+fun Attachments(vm: ClientModel, ids: List<String>, remove: (String) -> Unit) {
+    if (ids.isNotEmpty())
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ids.forEachIndexed { i, id ->
+                key(id) {
+                    Column {
+                        Picture(vm, id, Modifier.size(64.dp))
+                        Link("移除第 ${i+1} 张") { remove(id) }
+                    }
+                }
+            }
+        }
 }

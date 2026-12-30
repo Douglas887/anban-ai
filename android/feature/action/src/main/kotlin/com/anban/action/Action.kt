@@ -37,7 +37,7 @@ fun Action(vm: ClientModel, go: (String) -> Unit) {
             else 0
     var seconds by remember(item, state.actionUpdatedAt) { mutableIntStateOf(elapsed()) }
     var note by remember { mutableStateOf("") }
-    var file by remember { mutableStateOf("") }
+    var files by remember(item.id) { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(item, state.actionUpdatedAt) {
         if (status == "running")
             while (true) {
@@ -51,7 +51,7 @@ fun Action(vm: ClientModel, go: (String) -> Unit) {
             if (op == postActionsIdComplete) {
                 body = body.with("confirmed" to true)
                 if (note.isNotBlank()) body = body.with("note" to note)
-                if (file.isNotBlank()) body = body.with("file_ids" to listOf(file))
+                if (files.isNotEmpty()) body = body.with("file_ids" to files)
             }
             val next = send(op, item.id, body)
             vm.action(next)
@@ -149,12 +149,19 @@ fun Action(vm: ClientModel, go: (String) -> Unit) {
                 Fold(
                     Icons.Outlined.EditNote,
                     "记录此刻",
-                    if (file.isNotBlank()) "已添加作品" else note.ifBlank { "可选，写一句话或添加作品" },
+                    if (files.isNotEmpty()) "已添加作品" else note.ifBlank { "可选，写一句话或添加作品" },
                 ) {
                     Field("记录此刻（可选）", note) { note = it }
-                    Pick(if (file.isEmpty()) "添加作品" else "作品已上传") {
-                        vm.run { file = photo(it, "artwork") }
+                    Attachments(vm, files) { id ->
+                        vm.run {
+                            send(deleteFilesId, id)
+                            files = files - id
+                        }
                     }
+                    if (files.size < 10)
+                        PickMany(if (files.isEmpty()) "添加作品" else "继续添加作品") { uris ->
+                            vm.run { files = photos(uris, "artwork", files) }
+                        }
                 }
                 var done by remember { mutableStateOf(false) }
                 Primary("确认完成", !state.busy) { done = true }

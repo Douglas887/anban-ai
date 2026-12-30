@@ -27,7 +27,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
 @Composable
-fun Auth(vm: ClientModel, demo: Boolean) {
+fun Auth(vm: ClientModel, demo: Boolean, updates: AppUpdates? = null) {
     var register by remember { mutableStateOf(true) }
     var name by remember { mutableStateOf(if (demo) "student01" else "") }
     var password by remember { mutableStateOf(if (demo) "DemoOnly123" else "") }
@@ -66,14 +66,17 @@ fun Auth(vm: ClientModel, demo: Boolean) {
                 if (!valid) Hint("4–32 位，以英文字母开头，可用数字和下划线")
                 Field("密码", password, true) { password = it }
                 if (!demo && password.length !in 8..128) Hint("密码需为 8–128 个字符")
-                if (register)
+                if (register || updates != null)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Row(
                             Modifier.heightIn(min = 48.dp)
                                 .toggleable(
                                     accept,
                                     role = Role.Checkbox,
-                                    onValueChange = { accept = it },
+                                    onValueChange = {
+                                        accept = it
+                                        updates?.consent(it)
+                                    },
                                 )
                                 .padding(start = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,

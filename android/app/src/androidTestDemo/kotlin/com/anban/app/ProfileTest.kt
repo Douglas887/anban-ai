@@ -16,6 +16,22 @@ class ProfileTest {
     }
 
     @Test
+    fun demoAboutShowsInstalledVersionWithoutDirectInstall() {
+        val model = ui.runOnIdle { ViewModelProvider(ui.activity)[AppModel::class.java] }
+        runBlocking { model.repo.api.clear() }
+        ui.waitUntil(10000) { ui.onAllNodes(isToggleable()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(isToggleable()).performClick()
+        find("注册并进入").performScrollTo().performClick()
+        find("跳过，直接对话").performScrollTo().performClick()
+        find("我的").performClick()
+        find("设置").performScrollTo().performClick()
+        find("关于安伴").performScrollTo().performClick()
+        find("当前版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})").assertExists()
+        ui.onNodeWithText("检查更新").assertDoesNotExist()
+        check(model.container.updates == null)
+    }
+
+    @Test
     fun editProfileAndReopenSelections() {
         val demo = ui.runOnIdle { ViewModelProvider(ui.activity)[AppModel::class.java].repo.api }
         runBlocking { demo.clear() }

@@ -6,6 +6,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,16 +41,23 @@ import kotlinx.serialization.json.*
 
 // Per-user, in-memory drafts only. The authenticated root owns this state.
 class ChatWorkspace {
+    internal var target by mutableStateOf("")
+
+    fun openMessage(room: String, message: String) {
+        selected = room
+        target = message
+    }
+
     internal var selected by mutableStateOf("")
     internal val drafts = mutableMapOf<String, Draft>()
 }
 
 internal class Draft {
     var text by mutableStateOf("")
-    var file by mutableStateOf("")
+    var files by mutableStateOf<List<String>>(emptyList())
     var edit by mutableStateOf<Obj?>(null)
     var beforeEdit = ""
-    var beforeEditFile = ""
+    var beforeEditFiles = emptyList<String>()
     var outgoing by mutableStateOf<CallSpec?>(null)
 }
 
@@ -95,7 +103,7 @@ fun Chat(vm: ClientModel, go: (String) -> Unit, workspace: ChatWorkspace) {
                 }
                 key(room.id) {
                     val draft = remember { workspace.drafts.getOrPut(room.id) { Draft() } }
-                    ThreadView(room.id, vm, state, go, draft)
+                    ThreadView(room.id, vm, state, go, draft, workspace)
                 }
                 if (manage)
                     ModalBottomSheet(
@@ -175,10 +183,10 @@ fun Chat(vm: ClientModel, go: (String) -> Unit, workspace: ChatWorkspace) {
                                         workspace.drafts[room.id]?.apply {
                                             edit = null
                                             beforeEdit = ""
-                                            beforeEditFile = ""
+                                            beforeEditFiles = emptyList<String>()
                                             outgoing = null
                                             text = ""
-                                            file = ""
+                                            files = emptyList()
                                         }
                                         manage = false
                                         vm.notice("对话已清空")
@@ -192,6 +200,7 @@ fun Chat(vm: ClientModel, go: (String) -> Unit, workspace: ChatWorkspace) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ColumnScope.ThreadView(
     room: String,
@@ -199,6 +208,7 @@ private fun ColumnScope.ThreadView(
     state: ScreenState,
     go: (String) -> Unit,
     draft: Draft,
+    workspace: ChatWorkspace,
 ) {
     with(draft) {
         var focused by remember { mutableStateOf(false) }
@@ -206,9 +216,11 @@ private fun ColumnScope.ThreadView(
         val focus = androidx.compose.ui.platform.LocalFocusManager.current
         val picker =
             androidx.activity.compose.rememberLauncherForActivityResult(
-                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
-            ) { uri ->
-                uri?.let { vm.run { file = photo(it, "chat") } }
+                androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(
+                    10
+                )
+            ) { uris ->
+                if (uris.isNotEmpty()) vm.run { files = photos(uris, "chat", files) }
             }
         Column(
             Modifier.weight(1f)
@@ -220,7 +232,13 @@ private fun ColumnScope.ThreadView(
             Load(vm, getConversationsIdMessages, room) { response ->
                 val messages = response.rows()
                 LaunchedEffect(messages.firstOrNull()?.id, state.task?.task) {
-                    if (messages.isNotEmpty()) {
+                    if (
+                        workspace.target.isNotBlank() && messages.none { it.id == workspace.target }
+                    ) {
+                        vm.notice("该消息不在当前记录中，请加载更早的对话")
+                        workspace.target = ""
+                    }
+                    if (messages.isNotEmpty() && workspace.target.isBlank()) {
                         delay(110)
                         scroll.animateScrollTo(scroll.maxValue)
                     }
@@ -235,6 +253,17 @@ private fun ColumnScope.ThreadView(
                 }
                 messages.asReversed().forEach { msg ->
                     key(msg.id) {
+                        if (workspace.target == msg.id) {
+                            val locator = remember {
+                                androidx.compose.foundation.relocation.BringIntoViewRequester()
+                            }
+                            Box(Modifier.bringIntoViewRequester(locator)) { Hint("来自消息中心") }
+                            LaunchedEffect(msg.id) {
+                                delay(250)
+                                locator.bringIntoView()
+                                workspace.target = ""
+                            }
+                        }
                         val mine = msg.str("sender") == "user"
                         val active =
                             msg.str("status") == "completed" && msg.str("is_selected") != "false"
@@ -285,7 +314,9 @@ private fun ColumnScope.ThreadView(
                                 msg["file_ids"]?.jsonArray?.forEach {
                                     Picture(vm, it.jsonPrimitive.content)
                                 }
-                                msg.list("blocks").forEach { Block(it, active, vm, go) }
+                                msg.list("blocks").forEach { block ->
+                                    key(block.str("block_id")) { Block(block, active, vm, go, msg) }
+                                }
                                 if (msg.str("status") == "interrupted") Hint("回答未完成")
                             }
                             if (more)
@@ -299,8 +330,11 @@ private fun ColumnScope.ThreadView(
                                     )
                                         Link("编辑", !state.busy && edit == null) {
                                             beforeEdit = text
-                                            beforeEditFile = file
-                                            file = ""
+                                            beforeEditFiles = files
+                                            files =
+                                                msg["file_ids"]?.jsonArray.orEmpty().map {
+                                                    it.jsonPrimitive.content
+                                                }
                                             edit = msg
                                             text = msg.str("text")
                                         }
@@ -345,27 +379,38 @@ private fun ColumnScope.ThreadView(
                             else if (state.answer.tool.isEmpty()) "正在回答…" else "正在查询…"
                         )
                         state.answer.blocks.forEach { Block(it, false, vm, go) }
+                        if (state.queued.isNotEmpty()) Hint("还有 ${state.queued.size} 条消息排队中")
                         if (state.interrupted) Link("继续接收") { vm.watch(task) }
                         Link("停止生成") {
                             vm.run {
                                 send(postGenerationsIdCancel, task.task)
-                                vm.watch(task)
+                                if (vm.state.value.task == task) vm.watch(task)
                             }
                         }
                     }
                 else Hint("另一会话正在生成回答")
             }
         }
-        val canSend = !state.busy && state.task == null && (text.isNotBlank() || file.isNotEmpty())
-        fun sendMessage() {
+        val generatingHere = state.task?.resource == room
+        var chooseMode by remember(room) { mutableStateOf(false) }
+        val canSend =
+            !state.busy &&
+                (state.task == null || (generatingHere && edit == null)) &&
+                (text.isNotBlank() || files.isNotEmpty())
+        fun sendMessage(mode: String = "") {
             if (!canSend) return
+            if (generatingHere && mode.isEmpty()) {
+                chooseMode = true
+                return
+            }
 
             focus.clearFocus()
             vm.run {
                 var body =
-                    edit?.let { obj("version" to it.num("version")) } ?: obj("mode" to "queue")
+                    edit?.let { obj("version" to it.num("version")) }
+                        ?: obj("mode" to mode.ifBlank { "queue" })
                 if (text.isNotBlank()) body = body.with("text" to text)
-                if (file.isNotEmpty()) body = body.with("file_ids" to listOf(file))
+                if (files.isNotEmpty() || edit != null) body = body.with("file_ids" to files)
                 val next =
                     edit?.let { CallSpec(patchMessagesId, it.id, body) }
                         ?: CallSpec(postConversationsIdMessages, room, body)
@@ -373,12 +418,12 @@ private fun ColumnScope.ThreadView(
                     outgoing?.takeIf { it.op == next.op && it.id == next.id && it.body == body }
                         ?: next
                 outgoing = req
-                vm.generate(room, api.call(req).obj())
+                vm.generate(room, api.call(req).obj(), mode == "interrupt")
                 outgoing = null
                 text = if (edit == null) "" else beforeEdit
-                file = if (edit == null) "" else beforeEditFile
+                files = if (edit == null) emptyList() else beforeEditFiles
                 beforeEdit = ""
-                beforeEditFile = ""
+                beforeEditFiles = emptyList<String>()
                 edit = null
             }
         }
@@ -392,27 +437,49 @@ private fun ColumnScope.ThreadView(
                 .animateContentSize()
                 .padding(5.dp)
         ) {
-            if (file.isNotBlank() || edit != null)
-                Row {
-                    if (file.isNotBlank())
-                        Link("移除图片", !state.busy) {
-                            vm.run {
-                                send(deleteFilesId, file)
-                                file = ""
-                            }
+            if (chooseMode)
+                AlertDialog(
+                    onDismissRequest = { chooseMode = false },
+                    title = { Text("上条消息还在回答") },
+                    text = { Text("排队会保留当前回答。立即发送会停止本次回答，并取消本会话中还在排队的消息。") },
+                    confirmButton = {
+                        Link("排队发送") {
+                            chooseMode = false
+                            sendMessage("queue")
                         }
-                    if (edit != null)
-                        Link("取消编辑", !state.busy) {
-                            edit = null
-                            text = beforeEdit
-                            file = beforeEditFile
-                            beforeEditFile = ""
-                            beforeEdit = ""
+                    },
+                    dismissButton = {
+                        Link("中断并发送") {
+                            chooseMode = false
+                            sendMessage("interrupt")
                         }
-                }
+                    },
+                )
+            Attachments(vm, files) { id ->
+                if (!state.busy)
+                    vm.run {
+                        if (
+                            edit?.get("file_ids")?.jsonArray?.any {
+                                it.jsonPrimitive.content == id
+                            } != true
+                        )
+                            send(deleteFilesId, id)
+                        files = files - id
+                    }
+            }
+            Row {
+                if (edit != null)
+                    Link("取消编辑", !state.busy) {
+                        edit = null
+                        text = beforeEdit
+                        files = beforeEditFiles
+                        beforeEditFiles = emptyList<String>()
+                        beforeEdit = ""
+                    }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    enabled = !state.busy,
+                    enabled = !state.busy && files.size < 10,
                     onClick = {
                         picker.launch(
                             androidx.activity.result.PickVisualMediaRequest(
@@ -425,7 +492,7 @@ private fun ColumnScope.ThreadView(
                 ) {
                     Icon(
                         Icons.Outlined.AddPhotoAlternate,
-                        if (file.isEmpty()) "添加图片" else "更换图片",
+                        if (files.isEmpty()) "添加图片" else "继续添加图片",
                         tint = pine,
                     )
                 }
@@ -464,7 +531,7 @@ private fun ColumnScope.ThreadView(
                             disabledContainerColor = paper,
                             disabledContentColor = muted,
                         ),
-                    onClick = ::sendMessage,
+                    onClick = { sendMessage() },
                 ) {
                     Icon(
                         Icons.Rounded.ArrowUpward,
@@ -573,11 +640,15 @@ private fun Starters(choose: (String) -> Unit) {
 }
 
 @Composable
-private fun Block(block: Obj, active: Boolean, vm: ClientModel, go: (String) -> Unit) {
+private fun Block(
+    block: Obj,
+    active: Boolean,
+    vm: ClientModel,
+    go: (String) -> Unit,
+    message: Obj = empty,
+) {
     val data = block.child("data")
     val rec = block.str("recommendation_id")
-    val id = block.str("action_id")
-    val version = block.num("action_version")
     when (block.str("type")) {
         "text" -> Text(data.str("text"), lineHeight = 24.sp)
         "activity_card" -> Recommendation(vm, rec, data, active, go)
@@ -587,157 +658,18 @@ private fun Block(block: Obj, active: Boolean, vm: ClientModel, go: (String) -> 
             }
         "profile_card",
         "schedule_card",
-        "memory_card",
+        "memory_card" -> PreviewCard(block, message, vm)
         "feedback_card" -> {
-            val kind = block.str("type")
-            Heading(
-                when (kind) {
-                    "profile_card" -> "资料调整"
-                    "schedule_card" -> "日程变更"
-                    "memory_card" -> "记忆提议"
-                    else -> "反馈邀请"
-                }
-            )
-            when (data.str("operation")) {
-                "preview_delete_event" -> Hint("确认后将删除下方日程。")
-                "preview_update_event" -> Hint("左侧为原安排，右侧为修改后的安排。")
-                "preview_create_event" -> Hint("确认后加入个人日程。")
-                "preview_care_settings" -> Hint("关怀设置只保存勾选的项目。")
-                "preview_memory_update" -> Hint("确认后将保存为记忆，可在记忆管理中删除。")
+            Heading("反馈邀请")
+            data.child("fields").forEach { (name, value) ->
+                Text(fieldLabel(name) + "  " + describe(value))
             }
-            val rawFields = data.child("fields")
-            val fields = rawFields.filterKeys { !it.startsWith("_") }
-            val metadata = rawFields.child("_preview")
-            val expiry = metadata.str("expires_at")
-            val until = remember(expiry) {
-                runCatching { java.time.Instant.parse(expiry).toEpochMilli() }.getOrDefault(0L)
-            }
-            var expired by remember(until) { mutableStateOf(until <= System.currentTimeMillis()) }
-            LaunchedEffect(until) {
-                if (!expired) delay((until - System.currentTimeMillis()).coerceAtLeast(0L))
-                expired = true
-            }
-            val conflicts = metadata["conflicts"] as? JsonArray
-            val blocked = !conflicts.isNullOrEmpty() && rawFields.child("allow_conflict").str("after") != "true"
-            if (metadata.isNotEmpty()) {
-                Hint(if (expired) "预览已过期，请重新发起" else "有效期至 ${previewTime(expiry)}")
-            }
-            conflicts?.filterIsInstance<Obj>()?.forEach {
-                Hint("时间冲突：${previewTime(it.str("start"))} 至 ${previewTime(it.str("end"))}")
-            }
-            var selected by remember(block) { mutableStateOf(fields.keys.toSet()) }
-            fields.forEach { (name, v) ->
-                val content =
-                    if (v is Obj) previewValue(v["before"]) + " → " + previewValue(v["after"])
-                    else previewValue(v)
-                val label = when (name) {
-                    "profile.nickname" -> "昵称"
-                    "profile.bio" -> "简介"
-                    "quiet_start" -> "免打扰开始"
-                    "quiet_end" -> "免打扰结束"
-                    "daily_limit" -> "每日关怀上限"
-                    "enabled" -> "主动关怀"
-                    "event" -> "日程"
-                    "allow_conflict" -> "允许时间重叠"
-                    "proposal" -> "记忆内容"
-                    else -> name
-                }
-                if (kind == "profile_card")
-                    Toggle("$label  $content", name in selected) {
-                        val keys = if (name in setOf("quiet_start", "quiet_end"))
-                            fields.keys.intersect(setOf("quiet_start", "quiet_end")) else setOf(name)
-                        selected = if (it) selected + keys else selected - keys
-                    }
-                else Text("$label  $content")
-            }
-            val operation = data.str("operation")
-            val known =
-                when (kind) {
-                    "profile_card" ->
-                        operation in setOf("preview_profile_update", "preview_care_settings")
-                    "schedule_card" ->
-                        operation in
-                            setOf(
-                                "preview_create_event",
-                                "preview_update_event",
-                                "preview_delete_event",
-                                "preview_activity_schedule",
-                            )
-                    "memory_card" -> operation == "preview_memory_update"
-                    else -> false
-                }
-            var decided by remember(id, version) { mutableStateOf(false) }
-            val valid =
-                known &&
-                    !decided &&
-                    !expired &&
-                    active &&
-                    id.isNotBlank() &&
-                    version > 0 &&
-                    data.str("preview_id").isNotBlank() &&
-                    fields.isNotEmpty()
-            if (valid) {
-                Confirm("确认变更", "仅提交本次核对的内容。", !blocked && selected.isNotEmpty()) {
-                    vm.run {
-                        val body = obj("version" to version)
-                        send(
-                            postMessageActionsIdConfirm,
-                            id,
-                            if (kind == "profile_card") body.with("selected_fields" to selected)
-                            else body,
-                        )
-                        decided = true
-                        vm.notice("已确认")
-                    }
-                }
-                Link("拒绝") {
-                    vm.run {
-                        send(postMessageActionsIdReject, id, obj("version" to version))
-                        decided = true
-                    }
-                }
-            } else Hint("仅供查看")
+            Hint("仅供查看，可在行动结束后评价")
         }
         "suggested_actions" ->
-            data["actions"]?.jsonArray?.forEach {
-                when (it.jsonPrimitive.content) {
-                    "explore" -> Link("探索活动") { go("explore") }
-                    "view_timetable", "schedule" -> Link("查看课表与日程") { go("schedule") }
-                    "view_health" -> Link("查看健康记录") { go("health") }
-                    "edit_profile" -> Link("个人资料") { go("profile") }
-                    "view_memory" -> Link("管理记忆") { go("memory") }
-                }
+            if (message.isSelectedAnswer()) {
+                shortcuts(data).forEach { action -> Link(action.label) { go(action.route) } }
             }
         else -> Hint("暂不支持此消息")
-    }
-}
-
-private fun previewTime(value: String) =
-    runCatching {
-        java.time.Instant.parse(value)
-            .atZone(java.time.ZoneId.systemDefault())
-            .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z"))
-    }.getOrDefault(value)
-
-private fun previewValue(value: JsonElement?): String = when (value) {
-    null, JsonNull -> "无"
-    is JsonPrimitive -> when {
-        value.booleanOrNull != null && !value.isString -> if (value.boolean) "是" else "否"
-        else -> value.content
-    }
-    is JsonArray -> value.joinToString("、") { previewValue(it) }
-    is JsonObject -> value.entries.joinToString("，") { (key, item) ->
-        val label = when (key) {
-            "title" -> "名称"
-            "start" -> "开始"
-            "end" -> "结束"
-            "content" -> "内容"
-            "location" -> "地点"
-            "timezone" -> "时区"
-            "mute_care" -> "暂停关怀"
-            "category" -> "类别"
-            else -> key
-        }
-        "$label ${previewValue(item)}"
     }
 }

@@ -21,6 +21,7 @@ data class ScreenState(
     val busy: Boolean = false,
     val notice: String = "",
     val task: Pending? = null,
+    val queued: List<Pending> = emptyList(),
     val answer: Answer = Answer(),
     val interrupted: Boolean = false,
     val action: Obj = empty,
@@ -36,6 +37,8 @@ open class ClientModel(val repo: Repository) : ViewModel() {
     val state = mutable.asStateFlow()
     private var stream: Job? = null
     private var startupSync: Job? = null
+    // Keep only the field names and request key for an uncertain write, never the preview contents.
+    private val pendingDecisions = mutableMapOf<String, CallSpec>()
 
     private fun change(f: (ScreenState) -> ScreenState) = mutable.update(f)
 
@@ -55,6 +58,30 @@ open class ClientModel(val repo: Repository) : ViewModel() {
 
     fun handled(id: String, label: String) = change {
         it.copy(handled = it.handled + (id to label))
+    }
+
+    fun decidePreview(key: String, next: CallSpec) {
+        if (key in state.value.handled) return
+        run {
+            val request =
+                pendingDecisions[key]?.takeIf {
+                    it.op == next.op && it.id == next.id && it.body == next.body
+                } ?: next
+            pendingDecisions[key] = request
+            try {
+                api.call(request)
+                val label = if (request.op == postMessageActionsIdConfirm) "已确认" else "已拒绝"
+                handled(key, label)
+                notice(label)
+                pendingDecisions.remove(key)
+            } catch (e: ApiError) {
+                if (e.code !in setOf(15001, 15005, 14001, 14002, 16001, 90004, 90005, 90006))
+                    throw e
+                pendingDecisions.remove(key)
+                handled(key, "预览已失效，请重新发起")
+                notice("内容或权限已变化，请重新获取预览")
+            }
+        }
     }
 
     fun favorite(id: String, activity: Obj?) = change {
@@ -77,11 +104,15 @@ open class ClientModel(val repo: Repository) : ViewModel() {
 
     suspend fun activate(session: Obj) {
         val user = session.child("user")
-        val pending = repo.tasks.find(user.str("public_id")).firstOrNull { it.kind == "chat" }
+        val pending =
+            repo.tasks.find(user.str("public_id")).filter {
+                it.kind == "chat" || it.kind.startsWith("chat:")
+            }
         change {
             it.copy(user = user, guide = session.child("onboarding").str("status") == "pending")
         }
-        pending?.let { watch(it) }
+        change { it.copy(queued = pending.drop(1)) }
+        pending.firstOrNull()?.let { watch(it) }
         startupSync?.cancel()
         startupSync =
             viewModelScope.launch {
@@ -107,6 +138,7 @@ open class ClientModel(val repo: Repository) : ViewModel() {
             startupSync?.cancel()
             repo.api.clear()
             repo.tasks.clear()
+            pendingDecisions.clear()
             mutable.value = ScreenState(ready = true)
         }
 
@@ -133,6 +165,7 @@ open class ClientModel(val repo: Repository) : ViewModel() {
         if (code in setOf(90004, 15001, 14001, 16001)) refresh()
         notice(
             when (e) {
+                is UploadPermitExpired -> "上传许可已过期，请重新选择图片"
                 is ApiError ->
                     e.message.orEmpty() + if (e.requestId.isBlank()) "" else " · ${e.requestId}"
                 is IOException -> "连接中断，请检查网络后重试"
@@ -141,8 +174,37 @@ open class ClientModel(val repo: Repository) : ViewModel() {
         )
     }
 
-    fun generate(conversation: String, generation: Obj) =
-        watch(Pending(state.value.user.str("public_id"), "chat", conversation, generation.id))
+    suspend fun generate(conversation: String, generation: Obj, interrupt: Boolean = false) {
+        val task =
+            Pending(
+                state.value.user.str("public_id"),
+                "chat:" + generation.id,
+                conversation,
+                generation.id,
+            )
+        repo.tasks.register(task, interrupt)
+        if (interrupt) {
+            stream?.cancel()
+            change { it.copy(queued = it.queued.filterNot { q -> q.resource == conversation }) }
+        }
+        if (interrupt || state.value.task == null) watch(task)
+        else if (state.value.task != task && task !in state.value.queued)
+            change { it.copy(queued = it.queued + task) }
+    }
+
+    private fun advance(task: Pending) {
+        if (state.value.task != task) return
+        val next = state.value.queued.firstOrNull()
+        change {
+            it.copy(
+                task = null,
+                queued = it.queued.drop(1),
+                revision = it.revision + 1,
+                interrupted = false,
+            )
+        }
+        if (next != null) watch(next)
+    }
 
     fun watch(task: Pending) {
         stream?.cancel()
@@ -151,12 +213,15 @@ open class ClientModel(val repo: Repository) : ViewModel() {
             viewModelScope.launch {
                 try {
                     repo.follow(task) { a -> change { it.copy(answer = a) } }
-                    change { it.copy(task = null, revision = it.revision + 1) }
-                    if (state.value.answer.status != "done") notice("回答已中断，可以重新生成")
+                    if (state.value.answer.status == "error") notice("回答已中断，可以重新生成")
+                    advance(task)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    change { it.copy(interrupted = true) }
+                    if ((e as? ApiError)?.code in setOf(90005, 90006, 15005)) {
+                        repo.tasks.finish(task.owner, task.task)
+                        advance(task)
+                    } else change { it.copy(interrupted = true) }
                     failed(e)
                 }
             }
