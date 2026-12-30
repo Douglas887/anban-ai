@@ -26,7 +26,7 @@ import com.anban.data.*
 import com.anban.designsystem.*
 
 @Composable
-internal fun About(version: AppVersion, updates: AppUpdates?) {
+internal fun About(version: AppVersion, updates: AppUpdates?, market: MarketUpdates?) {
     val uri = LocalUriHandler.current
     Page("关于安伴") {
         Panel {
@@ -39,7 +39,9 @@ internal fun About(version: AppVersion, updates: AppUpdates?) {
                 Heading("安伴")
                 Hint("当前版本 $version")
             }
-            if (updates != null) {
+            if (market != null) {
+                MarketSettings(market)
+            } else if (updates != null) {
                 val state by updates.state.collectAsStateWithLifecycle()
                 var agreed by remember { mutableStateOf(updates.consent) }
                 if (!agreed) {

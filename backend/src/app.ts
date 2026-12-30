@@ -1,3 +1,4 @@
+import {UpdateController,UpdateService} from './updates/service';
 import {ToolsService} from './tools/service';
 import {ToolsController} from './tools/routes';
 import {NotificationService} from './notifications/service';
@@ -52,6 +53,11 @@ class Errors implements ExceptionFilter {
  }
 }
 import { map } from 'rxjs';
+export function createUpdateModule(service:UpdateService){
+ @Module({controllers:[UpdateController],providers:[{provide:UpdateService,useValue:service}]})
+ class UpdateModule {}
+ return UpdateModule;
+}
 export function configure(app:INestApplication){
  app.setGlobalPrefix('api/v1',{exclude:[{path:'internal/v1/tools',method:RequestMethod.ALL},{path:'internal/v1/tools/{*path}',method:RequestMethod.ALL}]});
  app.use((req:any,res:any,next:any)=>{req.requestId=randomUUID();res.setHeader('X-Request-ID',req.requestId);res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');next();});

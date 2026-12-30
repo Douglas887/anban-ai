@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: 安伴 Android 直装更新（待开发）
+  title: 安伴 Android 直装更新
   version: 1.0.0
 servers:
   - url: https://api.anbanhealth.top
@@ -13,7 +13,7 @@ paths:
       parameters:
         - {in: query, name: platform, required: true, schema: {type: string, enum: [android]}}
         - {in: query, name: channel, required: true, schema: {type: string, enum: [direct]}}
-        - {in: query, name: version_code, required: true, schema: {type: integer, minimum: 1}, example: 2}
+        - {in: query, name: version_code, required: true, schema: {type: integer, minimum: 1, maximum: 2147483647}, example: 2}
       responses:
         '200':
           description: 更新策略

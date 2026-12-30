@@ -15,6 +15,8 @@ tags:
   - {name: API09 行动反馈}
   - {name: API10 通知与关怀}
 paths:
+  /api/v1/app/version:
+    $ref: './openapi-android-update.yaml#/paths/~1api~1v1~1app~1version'
   /api/v1/auth/register:
     post:
       tags:

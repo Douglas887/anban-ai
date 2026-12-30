@@ -19,8 +19,8 @@ android {
     defaultConfig {
         applicationId = "com.anban.health"
         targetSdk = 35
-        versionCode = providers.gradleProperty("anbanVersionCode").orElse("2").get().toInt()
-        versionName = providers.gradleProperty("anbanVersionName").orElse("1.1.0").get()
+        versionCode = providers.gradleProperty("anbanVersionCode").orElse("3").get().toInt()
+        versionName = providers.gradleProperty("anbanVersionName").orElse("1.1.1").get()
         buildConfigField("boolean", "DIRECT_UPDATES", "false")
     }
     buildFeatures.buildConfig = true

@@ -1139,3 +1139,47 @@ model ai_tool_previews {
  action message_actions? @relation(fields:[action_id],references:[id])
  @@index([user_id,status,expires_at])
 }
+
+model app_release {
+ id Int @id @default(autoincrement())
+ platform String @db.VarChar(16)
+ channel String @db.VarChar(16)
+ version_code Int
+ version_name String @db.VarChar(128)
+ notes Json
+ size_bytes BigInt
+ sha256 String @db.Char(64)
+ signer_sha256 String @db.Char(64)
+ artifact_path String @db.VarChar(160)
+ created_at DateTime @default(now()) @db.DateTime(3)
+ published_at DateTime? @db.DateTime(3)
+ policies app_update_policy[]
+ @@unique([platform,channel,version_code])
+}
+
+model app_update_policy {
+ platform String @db.VarChar(16)
+ channel String @db.VarChar(16)
+ active_code Int?
+ active app_release? @relation(fields:[platform,channel,active_code], references:[platform,channel,version_code], onDelete:Restrict, onUpdate:Restrict)
+ enabled Boolean @default(false)
+ min_supported_code Int?
+ revision Int @default(0)
+ updated_at DateTime @default(now()) @updatedAt @db.DateTime(3)
+ @@id([platform,channel])
+ @@index([platform,channel,active_code])
+}
+
+model app_release_audit {
+ id Int @id @default(autoincrement())
+ platform String @db.VarChar(16)
+ channel String @db.VarChar(16)
+ actor String @db.VarChar(128)
+ action String @db.VarChar(16)
+ reason String @db.VarChar(512)
+ before_state Json
+ after_state Json
+ revision Int
+ created_at DateTime @default(now()) @db.DateTime(3)
+ @@index([platform,channel,revision])
+}

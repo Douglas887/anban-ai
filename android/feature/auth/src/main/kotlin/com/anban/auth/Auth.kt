@@ -27,7 +27,12 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
 @Composable
-fun Auth(vm: ClientModel, demo: Boolean, updates: AppUpdates? = null) {
+fun Auth(
+    vm: ClientModel,
+    demo: Boolean,
+    updates: AppUpdates? = null,
+    openMarket: (() -> Unit)? = null,
+) {
     var register by remember { mutableStateOf(true) }
     var name by remember { mutableStateOf(if (demo) "student01" else "") }
     var password by remember { mutableStateOf(if (demo) "DemoOnly123" else "") }
@@ -114,6 +119,11 @@ fun Auth(vm: ClientModel, demo: Boolean, updates: AppUpdates? = null) {
                     Link(if (register) "已有账号，去登录" else "注册新账号", !state.busy) {
                         focus.clearFocus()
                         register = !register
+                    }
+                }
+                if (openMarket != null) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Link("去应用商店检查更新", !state.busy) { openMarket() }
                     }
                 }
             }

@@ -10,6 +10,49 @@ API09另实现六个行动反馈入口，保存评价、原因与文字，支持
 
 API10补十个通知、共享关怀设置及推送绑定基础入口；关怀生成、来源解析与推送渠道均通过可替换适配器接入，生产适配器尚未安装。
 
+## Android 直装更新
+
+官网直装客户端匿名请求 `GET /api/v1/app/version?platform=android&channel=direct&version_code=2`。接口不依赖登录或 AI。无发布记录和手动暂停均返回 `disabled`。已达目标版本返回 `current`，低于最低支持版本返回 `required`，其余旧版返回 `optional`。错误响应不代表已是最新版。见[接口与发布约定](../docs/api/android-update.md)。
+
+### 部署
+
+1. 在 `backend/` 按下方步骤安装依赖，运行 `npm run prisma:generate`、`npm run build`，在目标环境运行 `npm run db:migrate` 后启动新服务。迁移创建三张表，初始策略关闭，修订号为 0。
+2. 发布命令和 Web 服务使用同一数据库、同一 HTTPS 源站。优先使用 `ANDROID_UPDATE_ORIGIN`，例如 `https://api.anbanhealth.top`。留空时使用去掉 `/api/v1` 的 `PUBLIC_API_URL`。必须与直装包的 `anbanApi` 一致。下载地址始终由配置生成，不读取请求 Host。
+3. 默认对每个直连 IP 每 60 秒允许 60 次检查，超过限制返回 429、90007 和 `Retry-After`。若有反代，只有确认它覆盖写入单个 `X-Forwarded-For` 时，才将 `ANDROID_UPDATE_PROXY_IP` 配为后端看到的反代来源 IP。容器内看到的来源可能与宿主机不同。
+4. 通过文件权限、数据库权限和发布任务权限限制 CLI。写操作从受控发布环境读取操作人 `ANDROID_RELEASE_OPERATOR`，该变量用于审计，不能单独作为授权依据。应用进程无需配置操作人。管理命令不对公网开放。
+
+### 首次发布和暂停
+
+由发布人员先用 `apksigner verify --verbose --print-certs` 和 `aapt dump badging` 核对正式签名、包名、版本和 SDK，再把最终 APK 放到与 API 同源的静态文件服务。以版本 3 为例，下载路径为 `/releases/android/3/anban-3.apk`。使用固定文件名，禁止重定向或覆盖旧包。
+
+清单例子中的数字和摘要是虚构值，请按最终文件替换。两个 SHA-256 均使用 64 位小写十六进制，签名摘要取签名证书，文件摘要取 APK 本体。
+
+```json
+{
+  "version_code": 3,
+  "version_name": "1.1.1",
+  "notes": ["改进日程提醒"],
+  "size_bytes": 12345678,
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "signer_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
+```
+
+先运行 `npm run release:android -- --help`。以下命令演示从空库开始的一次完整操作，每次变更前以 `list` 返回的修订号为准。部署环境没有安装 tsx 时，可将 `npm run release:android --` 换为 `node dist/updates/cli.js`。
+
+```sh
+npm run release:android -- list
+npm run release:android -- stage --manifest ./release-3.json --reason "登记已核验的安装包"
+npm run release:android -- publish --code 3 --min 1 --revision 0 --reason "发布可选更新"
+npm run release:android -- set-min --min 3 --revision 1 --reason "完成兼容性验证后提高最低版本"
+npm run release:android -- pause --revision 2 --reason "暂停分发"
+npm run release:android -- resume --revision 3 --reason "已恢复下载服务"
+```
+
+重复登记相同清单不会创建新记录。发布、恢复和提高最低版本时，CLI 会完整下载文件并核对长度与文件摘要，超时为 120 秒。后续发布还会比对两份清单声明的签名证书摘要。CLI 不解析 APK 内部签名，发布前仍须核验原包。失败不改变策略，修订冲突需重新查询。已发布的版本号不能复用，发现问题可先暂停，再发布更高版本。暂停不会卸载已安装的软件。
+
+本地验证使用 `npm test` 和 `npm run test:integration`。后者需要 Docker，使用隔离的 MySQL、Redis 验证迁移、并发发布、暂停恢复和审计。客户端真机覆盖升级与登录状态保留需在发布前另外验收。
+
 ## 本地运行
 
 要求 Node.js 20.19 或更高兼容版本、MySQL 8、Redis。使用独立的安伴数据库。复制 .env.example 到 .env，填入连接信息与随机 JWT_SECRET。

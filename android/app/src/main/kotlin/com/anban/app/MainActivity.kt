@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -47,6 +48,7 @@ import kotlinx.serialization.json.*
 class Container @Inject constructor(app: Application) {
     internal val version = app.version()
     val updates = app.directUpdates(version.code)
+    internal val market = if (!demo && !BuildConfig.DEBUG && updates == null) MarketUpdates(app) else null
     private val local = LocalStore(app)
     private val db =
         if (demo) Room.inMemoryDatabaseBuilder(app, Recovery::class.java).build()
@@ -87,6 +89,7 @@ private val icons =
 
 @Composable
 private fun Root(vm: ClientModel, container: Container) {
+    val context = LocalContext.current
     val state by vm.state.collectAsStateWithLifecycle()
     key(state.user.str("public_id")) {
         val nav = rememberNavController()
@@ -98,6 +101,9 @@ private fun Root(vm: ClientModel, container: Container) {
         val entry by nav.currentBackStackEntryAsState()
         val route = entry?.destination?.route
         val inside = state.user.isNotEmpty() && !state.guide
+        if (state.ready && inside && route in tabs) {
+            container.market?.let { MarketReminder(it) }
+        }
         val go: (String) -> Unit = { dest ->
             focus.clearFocus()
             if (dest != route)
@@ -208,7 +214,10 @@ private fun Root(vm: ClientModel, container: Container) {
                 when {
                     !configured -> Page("服务尚未配置", "当前联调版缺少业务后端地址。") {}
                     !state.ready -> CircularProgressIndicator()
-                    state.user.isEmpty() -> com.anban.auth.Auth(vm, demo, container.updates)
+                    state.user.isEmpty() -> com.anban.auth.Auth(
+                        vm, demo, container.updates,
+                        openMarket = container.market?.let { market -> { market.open(context) } },
+                    )
                     state.guide -> com.anban.onboarding.Guide(vm)
                     else ->
                         NavHost(
@@ -225,7 +234,7 @@ private fun Root(vm: ClientModel, container: Container) {
                             composable("feedback") { com.anban.feedback.Feedback(vm, go) }
                             composable("memory") { com.anban.memory.Memory(vm, go) }
                             composable("profile") { com.anban.profile.Profile(vm, go) }
-                            composable("about") { About(container.version, container.updates) }
+                            composable("about") { About(container.version, container.updates, container.market) }
                             composable("health") { com.anban.health.Health(vm) }
                             composable("schedule") { com.anban.schedule.Schedule(vm) }
                             composable("timetable") {

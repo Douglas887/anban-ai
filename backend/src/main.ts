@@ -17,7 +17,9 @@ import { Module } from '@nestjs/common';
 import { config,Infrastructure } from './infra';
 import { MysqlStore } from './database/store';
 import { AuthService } from './auth/service';
-import { createModule,configure } from './app';
+import { createModule,createUpdateModule,configure } from './app';
+import {UpdateService} from './updates/service';
+import {readOrigin} from './updates/policy';
 import {ProfileService} from './profiles/service';
 import {HuaweiService} from './huawei/service';
 import {HuaweiOAuth,huaweiConfig} from './huawei/provider';
@@ -83,7 +85,8 @@ async function main(){
   const profiles=new ProfileService(infra.db,auth,infra.redis,feedback);
   const tools:ToolsService|undefined=toolsConfig?new ToolsService(toolsConfig,chat,new ToolQueries(profiles,health,calendar,activity,memory,feedback)):undefined;
   if(tools){chat.toolCards=new ToolCards(tools);chat.toolScopeGuard=(tx,user,task)=>tools.verifyTaskScope(tx,user,task);}
-  @Module({imports:[createModule(auth,profiles,huawei,health,calendar,chat,files,memory,activity,feedback,notifications,tools),ScheduleModule.forRoot()],providers:[{provide:CareScheduler,useValue:careQueue},{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
+  const updates=UpdateService.connect(infra.db,infra.redis,readOrigin(process.env));
+  @Module({imports:[createModule(auth,profiles,huawei,health,calendar,chat,files,memory,activity,feedback,notifications,tools),createUpdateModule(updates),ScheduleModule.forRoot()],providers:[{provide:CareScheduler,useValue:careQueue},{provide:'infrastructure-lifecycle',useValue:{onApplicationShutdown:()=>infra.close()}}]})
   class Root{}
   const app=await NestFactory.create(Root);
   configure(app);

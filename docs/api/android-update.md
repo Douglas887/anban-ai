@@ -1,6 +1,6 @@
 # 安伴 Android 版本管理与在线更新对接文档
 
-**状态**　待开发 · 方案 v1.0 · 适用 Android、后端、发布和测试人员
+**状态**　已实现 Android 直装客户端、后端查询与发布命令。正式环境托管及真机联调待验收。见[后端部署说明](../../backend/README.md#android-直装更新)。
 
 [接口契约及模拟响应](openapi-android-update.yaml) · [构建指南](../app-build-guide.md) · [接口通则](conventions.md) · [错误码](error-codes.md)
 
@@ -8,7 +8,7 @@
 
 用户能在登录前收到更新提示，也能在「我的 → 设置 → 关于安伴」查看当前版本、手动检查并安装新版。发布人员能登记、发布、暂停、恢复版本，调整最低支持版本，追溯每次操作。
 
-当前 [Gradle 配置](../../android/app/build.gradle.kts) 为 `com.anban.health`、1.0.0（1）、minSdk 26、targetSdk 35。正式源站由 `anbanApi` 注入。下文的 2、3、4 均为演示版本号，发版前核对历史最高值。
+当前 [Gradle 配置](../../android/app/build.gradle.kts) 默认为 `com.anban.health`、1.1.0（2）、minSdk 26、targetSdk 35。正式源站由 `anbanApi` 注入。下文的 2、3、4 均为演示版本号，发版前核对历史最高值。
 
 **第一次必须有人把带更新功能的包交到用户手里。** 已安装的旧包没有检查入口。先通过原分发渠道手动覆盖安装 1.1.0（2），再用 1.1.1（3）验收在线更新。不能依赖新接口让版本 1 自动弹窗。备案拦截期间在隔离测试环境联调，生产域名恢复后再做真实下载验收。
 
@@ -19,7 +19,7 @@
 | 发布人员 | 正式签名、静态包托管、发布与撤回演练、历史包留档 |
 | 测试 | 两个连续版本的真机覆盖升级、异常场景及数据保留验证 |
 
-首期只给官网直装的 `liveRelease` 启用，建议新增独立构建开关，默认关闭。demo、debug 不访问生产更新服务。商店版使用对应商店更新方式，移除直装权限及入口。首期不做管理网页、灰度、热修复、静默安装或增量包。管理操作先用服务器内的 CLI 完成。
+首期只给官网直装的 `liveRelease` 启用，构建参数 `-PanbanDirectUpdates=true` 默认关闭。demo、debug 不访问生产更新服务。商店版使用对应商店更新方式，移除直装权限及入口。首期不做管理网页、灰度、热修复、静默安装或增量包。管理操作通过服务器内的 CLI 完成。
 
 ## 2. 客户端与后端契约
 
@@ -73,15 +73,15 @@
 
 ## 4. 后端版本管理与发布
 
-在 [后端入口](../../backend/src/app.ts) 注册独立控制器，迁移放入 backend/prisma。以下为建议逻辑表，命名按项目规范调整。
+独立控制器在[后端入口](../../backend/src/app.ts)注册。迁移位于 [backend/prisma](../../backend/prisma/migrations/202612300012_android_updates/migration.sql)。
 
 | 表 | 关键字段与约束 |
 | --- | --- |
-| app_release | id、platform、channel、version_code、version_name、notes_json、size_bytes、sha256、artifact_path、signer_sha256、created_at、published_at。平台、渠道、版本号联合唯一。首次发布后内容不可改 |
-| app_update_policy | platform + channel 唯一、active_release_id 可空、min_supported_code、enabled、revision、updated_at。目标必须属于同一渠道。初始关闭 |
+| app_release | id、platform、channel、version_code、version_name、notes、size_bytes、sha256、artifact_path、signer_sha256、created_at、published_at。平台、渠道、版本号联合唯一。登记后内容不可改 |
+| app_update_policy | platform + channel 唯一、active_code 可空、min_supported_code、enabled、revision、updated_at。目标必须属于同一渠道。初始关闭 |
 | app_release_audit | 操作人、动作、时间、原因、变更前后快照、revision。随策略事务追加，不记录凭证 |
 
-**管理入口**　建议新增 `npm run release:android -- <动作>`，只允许授权发布人员在服务器执行，不开放公网写接口。以下是开发目标，当前尚无此命令。每次写操作要求可信操作人身份及 --reason，失败返回非零退出码，打印原因。示例省略执行环境注入的身份。
+**管理入口**　授权发布人员在服务器执行 `npm run release:android -- <动作>`，不开放公网写接口。每次写操作要求受控环境注入 `ANDROID_RELEASE_OPERATOR` 并传入 `--reason`，失败返回非零退出码。示例省略执行环境注入的身份。
 
 ```bash
 npm run release:android -- list

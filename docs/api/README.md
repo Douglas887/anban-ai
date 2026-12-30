@@ -1,12 +1,12 @@
 # 安伴 API 契约评审稿 · 0.1.0
 
-待开发扩展 · [Android 版本管理与在线更新对接文档](android-update.md) · [独立 OpenAPI 3.1 契约](openapi-android-update.yaml)
+直装更新 · [Android 版本管理与在线更新对接文档](android-update.md) · [更新接口契约](openapi-android-update.yaml)
 
 这套契约覆盖API00–API12，供三方对照开发和构造模拟响应。API01–10基础已实施；API11提供默认关闭的文字桥接；API12后端实现三个内部入口、15项查询和7种预览，复用App本人确认接口。任务权限默认空，工具开关默认关闭。验证使用隔离容器和测试替身，尚未验收AI预览调度、手机确认体验或真实部署。真实模型、华为读取、关怀触发源、推送渠道、COS和截图识别尚未接入，反馈追问不自动投递。具体限制见[后端说明](../../backend/README.md)，测试示例均为虚构。
 
 | 调用方向 | 负责范围 | 人读说明 | OpenAPI 3.1 |
 | --- | --- | --- | --- |
-| Android → 业务后端 | API01–10，132 个操作（含受控文件读取） | [App 接口与业务规则](app-api.md) | [App 契约](openapi-app.yaml) |
+| Android → 业务后端 | API01–10 共 132 个操作，另含 1 个匿名版本查询 | [App 接口与业务规则](app-api.md) | [App 契约](openapi-app.yaml) |
 | 业务后端 → AI | API11，15 个操作 | [AI 服务](ai-service-api.md) | [AI 契约](openapi-ai-service.yaml) |
 | AI → 业务后端 | API12，3 个操作，22 个工具 | [工具清单与授权](ai-tools.md) | [工具契约](openapi-ai-tools.yaml) |
 

@@ -21,7 +21,39 @@
 .\gradlew.bat :app:installLiveDebug "-PanbanApi=https://api.example.org"
 ```
 
-## 官网直装更新
+## 通用安卓市场版
+
+本轮上架用 `anban-1.1.1-3.apk`，包名为 `com.anban.health`。保留 `1.1.0（2）` 做覆盖测试。各市场分别提交同一份正式签名包，后续版本沿用原签名并递增 versionCode。上架前核对各市场已使用的最高版本号。旧版 1.0.0 没有商店入口，首次可在已上架的商店搜索「安伴」更新。
+
+登录页和「我的 → 设置 → 关于安伴」均可打开商店。优先打开能处理当前详情页的安装来源。来源不可用时，只有一家就直接打开，多家则显示系统选择器。没有可用商店时会提示手动搜索。「选择其他应用商店」可绕过原来源。能打开商店不代表该商店已经收录安伴。
+
+商店负责判断是否有新版本、下载及安装。应用内的 30 天提醒默认关闭，仅在本机记录选择和时间。覆盖升级后已登录用户首次进入主页面可选择开启，之后也可在关于页修改。此版本无需部署 APK 下载站或版本查询服务。
+
+### 构建与验包
+
+在 Android 目录内用 PowerShell 执行。设置 JAVA_HOME 指向 JDK 17，ANDROID_HOME 指向 SDK。沿用本机 local.properties 中的 anbanStoreFile、anbanStorePassword、anbanKeyAlias 和 anbanKeyPassword。构建脚本固定使用 `https://api.anbanhealth.top`，关闭直装更新，并核对包名、版本、正式证书和公钥、SDK、商店查询声明、敏感权限和 APK 对齐。产物及 SHA-256 文件归档至仓库根目录的 `.local/releases/`，不覆盖已有的不同文件。
+
+```powershell
+.\tools\Build-MarketRelease.ps1 -VersionName 1.1.1 -VersionCode 3
+.\tools\Verify-MarketApk.ps1 -Apk ..\.local\releases\anban-1.1.1-3.apk -VersionName 1.1.1 -VersionCode 3
+```
+
+### 真机覆盖升级验证
+
+以下脚本针对 1.1.0 → 1.1.1，手机若已有正式签名的 1.0.0 会从该版本开始。预检无需设备。使用开启 USB 调试的备用手机，替换最后一行的序列号。
+
+```powershell
+.\tools\Test-MarketUpgrade.ps1 -PreflightOnly
+& "$env:ANDROID_HOME\platform-tools\adb.exe" devices
+.\tools\Test-MarketUpgrade.ps1 -Serial '设备序列号'
+```
+
+1. 按提示在基线版本登录测试账号，记下昵称和一条可识别的已保存记录，例如日程。确认后在终端输入 `PASS`。如果接口连接失败或无法登录，停止测试。
+2. 脚本用 `adb install -r` 覆盖安装，检查版本号、应用 UID 和首次安装时间。遇到签名不匹配、已有更高版本等情况会停止，不卸载、不清数据。
+3. 在新版确认无需重新登录、账号及记录一致、关于页版本正确，并测试商店跳转。每一步只在实际核对通过后输入 `PASS`。脚本不会读取账号或业务数据。
+4. ADB 安装无法模拟各市场的真实安装来源。应用在商店开放测试后，再从目标商店安装旧版，验证主按钮能回到该商店、其他商店入口可用、商店升级后账号和记录一致。
+
+## 官网直装更新（本轮市场版未启用）
 
 [对接文档](../docs/api/android-update.md)和[独立 OpenAPI](../docs/api/openapi-android-update.yaml)来自 dev 的 8a6c914。Android 侧默认关闭直装更新。所有构建都可在「我的 → 设置 → 关于安伴」查看系统读取的版本。仅显式启用的 liveRelease 包含检查入口、安装来源权限和更新专用 FileProvider。Demo 和 Debug 不查询更新服务。
 
