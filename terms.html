@@ -15,6 +15,9 @@
     h1 { margin: 12px 0; font-size: 32px; line-height: 1.4; }
     h2 { margin-top: 36px; font-size: 21px; color: #174d47; scroll-margin-top: 20px; }
     .meta, footer { color: #56676b; font-size: 14px; }
+    .team { display: flex; flex-wrap: wrap; gap: 4px 24px; padding: 0; margin: 6px 0 16px; list-style: none; }
+    .team li { margin: 0; }
+    .team strong { color: #174d47; margin-right: 6px; }
     .notice { padding: 16px 20px; border-left: 4px solid #27877b; background: #eff8f5; }
     a { color: #176b61; text-underline-offset: 3px; overflow-wrap: anywhere; }
     a:focus-visible { outline: 3px solid #176b61; outline-offset: 4px; }
@@ -125,7 +128,15 @@
     <p>本协议可能随服务发展而修订。条款发生实质变更时，我们会在本页面更新版本号与日期，并在客户端显著告知；依法需要再次征求同意的，将在变更生效前取得您的同意。您继续使用服务即视为接受更新后的协议。</p>
     <p>开发者及个人信息处理者：吴楚阳（安伴 Anban AI 项目，华为开发者 ID 20086000974179231）。协议咨询、投诉与权利请求，请发送至 <a href="mailto:wuchuyang784@gmail.com">wuchuyang784@gmail.com</a>。请说明请求类型，无需发送密码、验证码或华为授权凭证。</p>
   </section>
-  <footer>安伴 Anban AI · 本页面仅用于公开用户协议，不提供账号登录或健康数据提交入口。</footer>
+  <footer>
+    <strong class="brand">安伴开发团队</strong>
+    <ul class="team" aria-label="开发成员与分工">
+      <li><strong>吴楚阳</strong> AI 算法与智能服务开发</li>
+      <li><strong>张佐鑫</strong> Android 客户端开发</li>
+      <li><strong>李冕锟</strong> 后端开发</li>
+    </ul>
+    安伴 Anban AI · 本页面仅用于公开用户协议，不提供账号登录或健康数据提交入口。
+  </footer>
 </main>
 </body>
 </html>

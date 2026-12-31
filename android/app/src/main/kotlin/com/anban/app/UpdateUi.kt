@@ -60,6 +60,24 @@ internal fun About(version: AppVersion, updates: AppUpdates?, market: MarketUpda
                 }
             } else Hint(if (demo) "演示版 · 使用模拟数据" else "请通过原安装渠道获取新版")
         }
+        Panel {
+            Heading("安伴开发团队")
+            TeamMember("吴楚阳", "AI 算法与智能服务开发")
+            TeamMember("张佐鑫", "Android 客户端开发")
+            TeamMember("李冕锟", "后端开发")
+        }
+    }
+}
+
+@Composable
+private fun TeamMember(name: String, role: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(name, style = MaterialTheme.typography.titleSmall)
+        Box(Modifier.weight(1f)) { Hint(role) }
     }
 }
 
