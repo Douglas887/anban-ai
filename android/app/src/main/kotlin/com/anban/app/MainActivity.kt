@@ -124,10 +124,11 @@ private fun Root(vm: ClientModel, container: Container) {
                 vm.notice("")
             }
         }
+        val inChat = inside && route == "chat"
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
-                Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().background(if (inChat) com.anban.chat.companionSky else paper)) {
                     if (inside || state.guide || !configured)
                         Row(
                             Modifier.statusBarsPadding()
@@ -143,11 +144,13 @@ private fun Root(vm: ClientModel, container: Container) {
                             Brand(demo)
                             if (homeTab == "health" && route in tabs) Hint("  本机联调")
                             Spacer(Modifier.weight(1f))
+                            if (inChat) com.anban.chat.ChatActions(workspace) { go(it) }
                             if (inside && route != "notification")
                                 IconButton(
                                     { go("notification") },
                                     modifier =
-                                        Modifier.size(46.dp)
+                                        if (inChat) Modifier.size(48.dp)
+                                        else Modifier.size(46.dp)
                                             .background(Color.White, CircleShape)
                                             .border(1.dp, line, CircleShape),
                                 ) {

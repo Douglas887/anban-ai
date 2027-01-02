@@ -43,12 +43,16 @@ class BackendTest {
             val api = Backend("http://localhost:${server.port}/", store)
             api.restore()
             server.enqueue(reply(obj("file_id" to "abc")))
-            val target = obj(
-                "mode" to "local", "method" to "POST", "file_id" to "abc",
-                "expires_at" to Instant.now().plusSeconds(120).toString(),
-                "upload_url" to "http://localhost:${server.port}/api/v1/files/upload?file_id=abc&upload_token=t",
-                "headers" to obj("Content-Type" to "application/octet-stream")
-            )
+            val target =
+                obj(
+                    "mode" to "local",
+                    "method" to "POST",
+                    "file_id" to "abc",
+                    "expires_at" to Instant.now().plusSeconds(120).toString(),
+                    "upload_url" to
+                        "http://localhost:${server.port}/api/v1/files/upload?file_id=abc&upload_token=t",
+                    "headers" to obj("Content-Type" to "application/octet-stream"),
+                )
             val bytes = byteArrayOf(0, 1, 2, -1)
             api.upload(target, bytes, "image/png")
             val sent = server.takeRequest()
@@ -56,9 +60,16 @@ class BackendTest {
             assertNull(sent.getHeader("Authorization"))
             assertEquals("application/octet-stream", sent.getHeader("Content-Type"))
             assertArrayEquals(bytes, sent.body.readByteArray())
-            for (bad in listOf(target.with("upload_url" to "https://invalid.example/upload"),
-                               target.with("file_id" to "other"), target.with("method" to "GET"))) {
-                assertTrue(runCatching { api.upload(bad, bytes, "image/png") }.exceptionOrNull() is IllegalArgumentException)
+            for (bad in
+                listOf(
+                    target.with("upload_url" to "https://invalid.example/upload"),
+                    target.with("file_id" to "other"),
+                    target.with("method" to "GET"),
+                )) {
+                assertTrue(
+                    runCatching { api.upload(bad, bytes, "image/png") }.exceptionOrNull()
+                        is IllegalArgumentException
+                )
             }
             assertEquals(1, server.requestCount)
         }
@@ -71,6 +82,127 @@ class BackendTest {
             .setBody(obj("code" to 0, "data" to body).toString())
 
     private val uploadPath = "/api/v1/files/upload?file_id=f1&upload_token=a%2Bb%3D"
+
+    // Optionally exercise the same forwarder used by the local HTTPS bridge, over
+    // loopback HTTP. No dev certificate or external service is needed for this test.
+    private suspend fun withIdleEndpoint(server: MockWebServer, block: suspend (Int) -> Unit) {
+        if (System.getenv("ANBAN_IDLE_PROXY") != "1") return block(server.port)
+        server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+        val script =
+            """
+            const {forward} = require(process.argv[1])
+            const proxy = require('node:http').createServer(forward(Number(process.argv[2])))
+            proxy.listen(0, '127.0.0.1', () => console.log(proxy.address().port))
+            process.stdin.resume().on('end', () => proxy.close())
+        """
+                .trimIndent()
+        val file = java.io.File("../../tools/loopback-proxy.cjs").canonicalPath
+        val process =
+            ProcessBuilder("node", "-e", script, file, server.port.toString())
+                .redirectError(ProcessBuilder.Redirect.INHERIT)
+                .start()
+        try {
+            val port = process.inputStream.bufferedReader().readLine().toInt()
+            block(port)
+        } finally {
+            process.destroy()
+        }
+    }
+
+    @Test
+    fun idleReadsNeverSupplySocketsToLoginOrWrites() = runBlocking {
+        // Opt into the full P0-01 timing matrix without slowing ordinary CI.
+        val full = System.getenv("ANBAN_IDLE_MATRIX") == "1"
+        val waits = if (full) listOf(2000L, 6000L, 10000L, 30000L) else listOf(10L)
+        val operations =
+            listOf(
+                CallSpec(
+                    postAuthLogin,
+                    body = obj("username" to "student01", "password" to "test"),
+                ),
+                CallSpec(postActivitiesRecommendations, body = obj("available_minutes" to 5)),
+                CallSpec(patchUsersMeProfile, body = obj("nickname" to "小安")),
+                CallSpec(postMessageActionsIdConfirm, "preview", obj("version" to 1)),
+            )
+        operations
+            .map { operation ->
+                async {
+                    MockWebServer().use { server ->
+                        withIdleEndpoint(server) { port ->
+                            val api = Backend("http://localhost:$port", store)
+                            api.restore()
+                            repeat(if (full) 3 else 1) {
+                                for (wait in waits) {
+                                    server.enqueue(
+                                        reply(empty).setHeader("Keep-Alive", "timeout=5")
+                                    )
+                                    api.call(CallSpec(getUsersMeSettings))
+                                    server.takeRequest()
+                                    delay(wait)
+                                    server.enqueue(
+                                        reply(
+                                            if (operation.op == postAuthLogin) session("old")
+                                            else empty
+                                        )
+                                    )
+                                    val next = CallSpec(operation.op, operation.id, operation.body)
+                                    api.call(next)
+                                    val write = server.takeRequest()
+                                    assertEquals(0, write.sequenceNumber)
+                                    assertEquals(next.op.method, write.method)
+                                    assertEquals(next.key, write.getHeader("Idempotency-Key"))
+                                }
+                            }
+                            assertEquals(waits.size * (if (full) 3 else 1) * 2, server.requestCount)
+                        }
+                    }
+                }
+            }
+            .awaitAll()
+        Unit
+    }
+
+    @Test
+    fun lostResponseIsNotAutomaticallyReplayedAndExplicitRetryUsesSameKey() = runBlocking {
+        MockWebServer().use { server ->
+            val api = Backend("http://localhost:${server.port}", store)
+            api.restore()
+            val pending = PendingWrite()
+            fun next() =
+                CallSpec(postActivitiesRecommendations, body = obj("available_minutes" to 5))
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(reply(obj("id" to "replayed")))
+            assertTrue(
+                runCatching { pending.submit(api, next()) }.exceptionOrNull() is java.io.IOException
+            )
+            assertEquals(1, server.requestCount)
+            assertEquals("replayed", pending.submit(api, next()).obj().id)
+            val first = server.takeRequest().getHeader("Idempotency-Key")
+            assertNotNull(first)
+            assertEquals(first, server.takeRequest().getHeader("Idempotency-Key"))
+            server.enqueue(reply(empty))
+            pending.submit(api, next())
+            assertNotEquals(first, server.takeRequest().getHeader("Idempotency-Key"))
+        }
+    }
+
+    @Test
+    fun lostProfileResponseIsReadBackBeforeResubmission() = runBlocking {
+        MockWebServer().use { server ->
+            val api = Backend("http://localhost:${server.port}", store)
+            api.restore()
+            val pending = PendingWrite()
+            val fields = obj("nickname" to "小安")
+            fun patch() = CallSpec(patchUsersMeProfile, body = fields)
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(reply(fields))
+            assertTrue(runCatching { pending.submit(api, patch()) }.isFailure)
+            assertEquals(fields, pending.submit(api, patch()))
+            assertEquals("PATCH", server.takeRequest().method)
+            assertEquals("GET", server.takeRequest().method)
+            assertEquals(2, server.requestCount)
+        }
+    }
 
     private fun target() =
         obj(
@@ -131,8 +263,9 @@ class BackendTest {
 
             val id = api.uploadImage("timetable", byteArrayOf(1, 2), "image/png")
             val body = obj("semester_id" to "term", "file_ids" to listOf(id))
-            val error = runCatching { api.call(CallSpec(postTimetableRecognize, body = body)) }
-                .exceptionOrNull()
+            val error =
+                runCatching { api.call(CallSpec(postTimetableRecognize, body = body)) }
+                    .exceptionOrNull()
             assertEquals(20001, (error as ApiError).code)
             assertEquals(5, server.requestCount)
             val (prepare, upload, complete, read, recognize) = List(5) { server.takeRequest() }

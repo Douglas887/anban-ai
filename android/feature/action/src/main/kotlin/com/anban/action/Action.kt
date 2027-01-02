@@ -63,7 +63,12 @@ fun Action(vm: ClientModel, go: (String) -> Unit) {
     val reached = plan != null && seconds >= plan.minutes * 60L
     Page(
         plan?.title?.ifBlank { "我的行动" } ?: "我的行动",
-        if (plan == null) "计时只作参考，完成后请亲自确认。" else "计划 ${plan.minutes} 分钟，完成后请亲自确认。",
+        when {
+            status == "completed" -> "本次计时 ${actionDuration(item.num("elapsed_seconds"))}"
+            status == "cancelled" -> "本次行动未计入成长记录。"
+            plan == null -> "计时只作参考，完成后请亲自确认。"
+            else -> "计划 ${plan.minutes} 分钟，完成后请亲自确认。"
+        },
     ) {
         Panel {
             Box(
@@ -129,7 +134,12 @@ fun Action(vm: ClientModel, go: (String) -> Unit) {
                 }
             }
             when (status) {
-                "accepted" -> Primary("开始计时", !state.busy) { change(postActionsIdStart) }
+                "accepted" -> {
+                    Primary("开始计时", !state.busy) { change(postActionsIdStart) }
+                    Confirm("不计时，直接完成", "确认已经完成这次行动？将记录一次完成，不增加计时时长。", !state.busy) {
+                        change(postActionsIdComplete)
+                    }
+                }
                 "paused" -> Primary("继续计时", !state.busy) { change(postActionsIdResume) }
                 "running" ->
                     OutlinedButton(
@@ -169,7 +179,7 @@ fun Action(vm: ClientModel, go: (String) -> Unit) {
                     AlertDialog(
                         onDismissRequest = { done = false },
                         title = { Heading("确认完成") },
-                        text = { Text("把本次行动计入成长记录？") },
+                        text = { Text("确认后计为一次完成。只累计实际计时的整秒数，暂停时间不计入。") },
                         confirmButton = {
                             Link("确认") {
                                 done = false

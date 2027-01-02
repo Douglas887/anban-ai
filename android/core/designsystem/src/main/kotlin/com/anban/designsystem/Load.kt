@@ -21,12 +21,13 @@ fun Load(
     op: Op,
     id: String = "",
     query: Map<String, String> = emptyMap(),
+    refreshKey: Int = 0,
     content: @Composable (JsonElement) -> Unit,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     var result by remember(op, id, query) { mutableStateOf<JsonElement?>(null) }
     var error by remember(op, id, query) { mutableStateOf("") }
-    LaunchedEffect(state.revision, op, id, query) {
+    LaunchedEffect(state.revision, op, id, query, refreshKey) {
         error = ""
         try {
             result = vm.repo.get(op, id, query)

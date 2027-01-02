@@ -2,6 +2,8 @@ package com.anban.health
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DirectionsWalk
@@ -32,59 +34,93 @@ internal val names =
     )
 
 @Composable
-private fun TrendList(data: Obj) {
-    val points = data.list("points")
-    if (points.isEmpty()) EmptyLine(Icons.Outlined.Insights, "暂无可比较的记录", "有设备数据后，可以在这里查看变化。")
-    points.forEach { p ->
+private fun TrendList(data: Obj, zone: ZoneId, metric: String, manual: () -> Unit) {
+    val rows = remember(data, zone) { trendRows(data, zone) }
+    if (rows.isEmpty()) {
+        EmptyLine(Icons.Outlined.Insights, "这段时间暂无${names[metric]}记录", "同步设备后可查看趋势，也可以单独记录自己的感受。")
+        Link("手动记录感受", click = manual)
+        return
+    }
+    rows.forEach { row ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(p.str("at").replace("T", " "), Modifier.weight(1f), color = muted)
-            Text(
-                p.str("value").ifBlank { "缺失" } + " " + data.str("unit"),
-                fontWeight = FontWeight.Medium,
-            )
+            Text(row.date, Modifier.weight(1f), color = muted)
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    row.reading ?: "暂无记录",
+                    color = if (row.reading == null) muted else ink,
+                    fontWeight = FontWeight.Medium,
+                )
+                when (row.status) {
+                    "partial" -> Hint("部分数据")
+                    "incomparable" -> Hint("不可比较")
+                    "outdated" -> Hint("数据已过期")
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun Health(vm: ClientModel) {
     var detail by remember { mutableStateOf(false) }
     var metric by remember { mutableStateOf("steps") }
     var note by remember { mutableStateOf("") }
-    val day = LocalDate.now().toString()
+    var zone by remember(vm) { mutableStateOf(ZoneId.systemDefault()) }
+    LaunchedEffect(vm) {
+        try {
+            val name = vm.repo.get(getUsersMeSettings).obj().str("timezone")
+            if (name.isNotBlank()) zone = ZoneId.of(name)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep device time when the account zone is unavailable.
+        }
+    }
+    val day = LocalDate.now(zone).toString()
+    val manual = remember { BringIntoViewRequester() }
+    var showManual by remember { mutableStateOf(false) }
+    val openManual = {
+        detail = false
+        showManual = true
+    }
+    LaunchedEffect(showManual) {
+        if (showManual) {
+            withFrameNanos {}
+            manual.bringIntoView()
+            showManual = false
+        }
+    }
     val range = mapOf("start_date" to day, "end_date" to day)
     LifecycleResumeEffect(Unit) {
         vm.refresh()
         onPauseOrDispose {}
     }
-    Page("我的状态", "${LocalDate.now().monthValue}月${LocalDate.now().dayOfMonth}日  ·  设备记录和自述分开保存") {
+    Page(
+        "我的状态",
+        "${LocalDate.now(zone).monthValue}月${LocalDate.now(zone).dayOfMonth}日  ·  设备记录和自述分开保存",
+    ) {
         val categories = names.keys.toList()
         Load(vm, getHealthOverview) { r ->
             val readings = r.obj().list("values")
             if (detail)
                 ModalBottomSheet(
                     onDismissRequest = { detail = false },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     containerColor = Color.White,
                 ) {
                     Column(
                         Modifier.fillMaxWidth()
+                            .navigationBarsPadding()
                             .verticalScroll(rememberScrollState())
-                            .padding(start = 22.dp, end = 22.dp, bottom = 30.dp),
+                            .padding(start = 22.dp, end = 22.dp, bottom = 40.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Heading(names.getValue(metric) + "趋势")
                         val reading = readings.find { it.str("metric") == metric }
-                        if (reading == null || reading.str("value").isBlank()) Hint("今天暂无记录")
-                        else
-                            Text(
-                                "今天  " +
-                                    reading.str("value") +
-                                    " " +
-                                    reading.str("unit") +
-                                    "  ·  " +
-                                    reading.str("source")
-                            )
+                        val label = reading?.let { readingLabel(it.str("value"), it.str("unit")) }
+                        if (label == null) Hint("今天暂无记录")
+                        else Text("今天  $label  ·  ${reading.str("source")}")
                         var rangeIndex by remember { mutableIntStateOf(0) }
                         ChoicesBar(listOf("近 7 天", "近 30 天", "近 90 天"), rangeIndex) {
                             rangeIndex = it
@@ -98,7 +134,7 @@ fun Health(vm: ClientModel) {
                                     "range" to listOf("7d", "30d", "90d")[rangeIndex],
                                 ),
                         ) { trends ->
-                            TrendList(trends.obj())
+                            TrendList(trends.obj(), zone, metric, openManual)
                         }
                     }
                 }
@@ -146,10 +182,11 @@ fun Health(vm: ClientModel) {
                                         tint = colors[i],
                                     )
                                 }
-                                val number = item?.str("value").orEmpty()
-                                if (number.isBlank()) Hint("暂无记录")
+                                val number =
+                                    item?.let { readingLabel(it.str("value"), it.str("unit")) }
+                                if (number == null) Hint("暂无记录")
                                 else {
-                                    Heading(number + " " + item?.str("unit").orEmpty())
+                                    Heading(number)
                                     Hint(item?.str("source").orEmpty())
                                 }
                             }
@@ -167,18 +204,16 @@ fun Health(vm: ClientModel) {
                         Heading(
                             names[v.str("metric")].orEmpty() +
                                 "  " +
-                                v.str("value").ifBlank { "暂无" } +
-                                " " +
-                                v.str("unit")
+                                (readingLabel(v.str("value"), v.str("unit")) ?: "暂无记录")
                         )
                         Hint(
                             v.str("source") +
                                 " · " +
                                 v.str("status") +
                                 " · 测量 " +
-                                v.str("measured_at") +
+                                localDateLabel(v.str("measured_at"), zone, true) +
                                 " · 同步 " +
-                                v.str("synced_at")
+                                localDateLabel(v.str("synced_at"), zone, true)
                         )
                     }
                 }
@@ -201,22 +236,17 @@ fun Health(vm: ClientModel) {
                     }
                 }
                 Load(vm, getHealthTrends, query = mapOf("metric" to metric, "range" to span)) { r ->
-                    TrendList(r.obj())
+                    TrendList(r.obj(), zone, metric, openManual)
                 }
                 Load(
                     vm,
                     getHealthSummaries,
-                    query = range + ("start_date" to LocalDate.now().minusDays(6).toString()),
+                    query = range + ("start_date" to LocalDate.now(zone).minusDays(6).toString()),
                 ) { r ->
                     r.rows().forEach { d ->
-                        Hint(
-                            d.str("day") +
-                                " · " +
-                                (d.list("values")
-                                    .find { it.str("metric") == metric }
-                                    ?.str("value")
-                                    ?.ifEmpty { null } ?: "缺失")
-                        )
+                        val reading = d.list("values").find { it.str("metric") == metric }
+                        val label = reading?.let { readingLabel(it.str("value"), it.str("unit")) }
+                        Hint(localDateLabel(d.str("day"), zone) + " · " + (label ?: "暂无记录"))
                     }
                 }
             }
@@ -230,12 +260,12 @@ fun Health(vm: ClientModel) {
             Load(vm, op, query = range) { r ->
                 r.rows().forEach { row ->
                     Panel {
+                        val reading = row.child("value")
+                        val label = readingLabel(reading.str("value"), reading.str("unit"))
                         Text(
-                            row.str("start") +
+                            localDateLabel(row.str("start"), zone, true) +
                                 " · 原值 " +
-                                row.child("value").str("value") +
-                                " " +
-                                row.child("value").str("unit")
+                                (label ?: "暂无记录")
                         )
                         if (row.flag("invalid")) Hint("已标记无效")
                         if (row.containsKey("corrected_value"))
@@ -290,21 +320,23 @@ fun Health(vm: ClientModel) {
                     }
             }
         }
-        Panel {
-            Heading("我的自述")
-            Field("现在精力如何？", note) { note = it }
-            Primary("记录感受", note.isNotBlank()) {
-                vm.run {
-                    send(
-                        postHealthManualRecords,
-                        body =
-                            obj(
-                                "at" to OffsetDateTime.now(),
-                                "kind" to "energy",
-                                "description" to note,
-                            ),
-                    )
-                    note = ""
+        Box(Modifier.bringIntoViewRequester(manual)) {
+            Panel {
+                Heading("我的自述")
+                Field("现在精力如何？", note) { note = it }
+                Primary("记录感受", note.isNotBlank()) {
+                    vm.run {
+                        send(
+                            postHealthManualRecords,
+                            body =
+                                obj(
+                                    "at" to OffsetDateTime.now(),
+                                    "kind" to "energy",
+                                    "description" to note,
+                                ),
+                        )
+                        note = ""
+                    }
                 }
             }
         }

@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.*
 
 /** In-memory scenarios. This module is only linked into the demo flavor. */
-class Demo : Gateway {
+class Demo(private val ticks: () -> Long = { System.nanoTime() / 1_000_000 }) : Gateway {
     private var user = empty
     private var profile = empty
     private var careConfigured = false
@@ -67,6 +67,9 @@ class Demo : Gateway {
     private val replies = mutableMapOf<String, JsonElement>()
     private val used = mutableSetOf<String>()
     private var runningSince = 0L
+    private val elapsedMs = mutableMapOf<String, Long>()
+    private val completedDays = mutableSetOf<LocalDate>()
+    private val feedbackCandidates = mutableMapOf<String, String>()
     private var revision = 1
 
     private fun id() = UUID.randomUUID().toString()
@@ -136,7 +139,40 @@ class Demo : Gateway {
         )
     }
 
-    private fun decideCare(s: CallSpec): Obj {
+    private fun scheduleFields(): Obj {
+        val zone = ZoneId.systemDefault()
+        val day = LocalDate.now(zone).plusDays(1)
+        val start = day.atTime(15, 0).atZone(zone).toInstant()
+        val end = start.plusSeconds(3600)
+        val event = obj("end" to end, "start" to start, "title" to "去图书馆复习", "timezone" to zone.id)
+        val conflicts =
+            eventsOn(day)
+                .map { it.child("details") }
+                .filter {
+                    Instant.parse(it.str("start")) < end && Instant.parse(it.str("end")) > start
+                }
+                .map { obj("start" to it.str("start"), "end" to it.str("end")) }
+        return obj(
+            "event" to obj("before" to JsonNull, "after" to event),
+            "allow_conflict" to obj("before" to false, "after" to false),
+            "_preview" to
+                obj("conflicts" to conflicts, "expires_at" to now().plusMinutes(5).toString()),
+        )
+    }
+
+    private fun schedulePreview(): Obj {
+        val fields = scheduleFields()
+        return obj(
+            "type" to "schedule_card",
+            "block_id" to "schedule",
+            "action_id" to id(),
+            "action_version" to 1,
+            "data" to
+                obj("operation" to "preview_create_event", "preview_id" to id(), "fields" to fields),
+        )
+    }
+
+    private fun decidePreview(s: CallSpec): Obj {
         val body = s.body ?: throw ApiError(15001)
         val block =
             messages.values
@@ -151,6 +187,21 @@ class Demo : Gateway {
                 !now().isBefore(OffsetDateTime.parse(fields.child("_preview").str("expires_at")))
         )
             throw ApiError(15001)
+        if (block.str("type") == "schedule_card") {
+            if (s.op == postMessageActionsIdConfirm) {
+                val current = scheduleFields()
+                if (
+                    fields.child("_preview").list("conflicts").isNotEmpty() ||
+                        current.child("_preview").list("conflicts").isNotEmpty() ||
+                        current.child("event") != fields.child("event")
+                )
+                    throw ApiError(15001)
+                list(getPersonalEvents)
+                    .add(0, record(obj("details" to fields.child("event").child("after"))))
+            }
+            decided.add(s.id)
+            return obj("changed" to (s.op == postMessageActionsIdConfirm))
+        }
         if ((fields.keys - "_preview").any { fields.child(it)["before"] != (care[it] ?: JsonNull) })
             throw ApiError(15001)
         if (s.op == postMessageActionsIdConfirm) {
@@ -193,8 +244,10 @@ class Demo : Gateway {
                     OffsetDateTime.parse(it.str("valid_until")) > now()
             }
         val preview = "关怀设置" in prompt
+        val schedule = prompt.trim() == "帮我安排明天15点去图书馆复习"
         val text =
-            if (preview) "可以减少每天的关怀次数，夜间暂停打扰。确认前不会修改设置。"
+            if (schedule) "预留一小时复习，确认后才会写入日程。"
+            else if (preview) "可以减少每天的关怀次数，夜间暂停打扰。确认前不会修改设置。"
             else if (memory == null) "可以试试「${activity.str("title")}」，给自己留几分钟。"
             else "你确认过「${memory.str("content")}」。今天可以试试这件小事。"
         val timeline = mutableListOf<Event>()
@@ -203,7 +256,8 @@ class Demo : Gateway {
         }
         add("start", obj("generation_id" to task))
         text.chunked(4).forEach { add("delta", obj("block_id" to "txt", "text" to it)) }
-        if (preview) {
+        if (schedule) add("block", schedulePreview())
+        else if (preview) {
             add("block", carePreview())
             add(
                 "block",
@@ -279,6 +333,9 @@ class Demo : Gateway {
         suggestions.clear()
         decided.clear()
         sampleIndex = 0
+        elapsedMs.clear()
+        completedDays.clear()
+        feedbackCandidates.clear()
         cancelled.clear()
         purposes.clear()
         settings = obj("feedback_use" to false, "preview" to "summary", "push_enabled" to false)
@@ -358,14 +415,34 @@ class Demo : Gateway {
                 list(op)[list(op).indexOf(prev)] = it
             }
         }
-        fun progress(a: Obj) =
-            if (a.str("status") == "running")
-                a.with(
-                    "elapsed_seconds" to
-                        a.num("elapsed_seconds") +
-                            (System.nanoTime() - runningSince) / 1_000_000_000
-                )
-            else a
+        fun duration(a: Obj, now: Long) =
+            (elapsedMs[a.id] ?: 0L) +
+                if (a.str("status") == "running") (now - runningSince).coerceAtLeast(0) else 0L
+        fun progress(a: Obj) = a.with("elapsed_seconds" to duration(a, ticks()) / 1000)
+        fun invalidateCandidate(id: String) {
+            val candidate = feedbackCandidates.remove(id) ?: return
+            list(getMemoriesCandidates).removeAll { it.id == candidate }
+        }
+        fun proposeFeedback(feedback: Obj): Obj {
+            val input = feedback.child("entry")
+            invalidateCandidate(feedback.id)
+            if (
+                input.flag("allow_personalization") &&
+                    settings.flag("feedback_use") &&
+                    input.str("text").isNotBlank()
+            ) {
+                val candidate =
+                    add(
+                        getMemoriesCandidates,
+                        obj(
+                            "proposed" to
+                                obj("content" to input.str("text"), "category" to "interest")
+                        ),
+                    )
+                feedbackCandidates[feedback.id] = candidate.id
+            }
+            return feedback
+        }
         return when (s.op) {
             postAuthLogin,
             postAuthRegister -> {
@@ -384,10 +461,15 @@ class Demo : Gateway {
             getUsersMeProfile -> profile
             patchUsersMeProfile -> Obj(profile + b).also { profile = it }
             getUsersMeSettings -> settings
-            patchUsersMeSettings -> Obj(settings + b).also { settings = it }
+            patchUsersMeSettings ->
+                Obj(settings + b).also {
+                    settings = it
+                    if (!settings.flag("feedback_use"))
+                        feedbackCandidates.keys.toList().forEach { id -> invalidateCandidate(id) }
+                }
             getCareSettings -> care
             postMessageActionsIdConfirm,
-            postMessageActionsIdReject -> decideCare(s)
+            postMessageActionsIdReject -> decidePreview(s)
             patchCareSettings ->
                 Obj((care + b).filterValues { it != JsonNull }).also {
                     care = it
@@ -506,6 +588,8 @@ class Demo : Gateway {
                 )
             postActivitiesRecommendations -> {
                 val available = b.num("available_minutes")
+                if (samples.none { it.num("duration_minutes") <= available })
+                    return value(emptyList<Obj>())
                 val base =
                     samples.find { it.str("title") == b.str("description") } ?: samples[sampleIndex]
                 sampleIndex = (samples.indexOf(base) + 1) % samples.size
@@ -517,7 +601,15 @@ class Demo : Gateway {
                 suggestions[rec.id] = activity
                 value(listOf(rec))
             }
-            postActivitiesFavorites -> add(getActivitiesFavorites, b)
+            postActivitiesFavorites -> {
+                val id = b.str("recommendation_id")
+                val activity = suggestions[id] ?: throw ApiError(90006)
+                list(getActivitiesFavorites).find { it.str("recommendation_id") == id }
+                    ?: add(
+                        getActivitiesFavorites,
+                        b.with("recommendation" to obj("id" to id, "activity" to activity)),
+                    )
+            }
             deleteActivitiesFavoritesId -> remove(getActivitiesFavorites)
             postRecommendationsIdSkip,
             postRecommendationsIdAccept -> {
@@ -543,7 +635,16 @@ class Demo : Gateway {
             postActionsIdPause,
             postActionsIdComplete,
             postActionsIdCancel -> {
-                val old = progress(row(getActionsHistory))
+                val old = row(getActionsHistory)
+                val valid =
+                    when (s.op) {
+                        postActionsIdStart -> old.str("status") == "accepted"
+                        postActionsIdResume -> old.str("status") == "paused"
+                        postActionsIdPause -> old.str("status") == "running"
+                        else -> old.str("status") in setOf("accepted", "running", "paused")
+                    }
+                if (!valid) throw ApiError(90004)
+                if (s.op == postActionsIdComplete && !b.flag("confirmed")) throw ApiError(90001)
                 val status =
                     when (s.op) {
                         postActionsIdPause -> "paused"
@@ -553,29 +654,38 @@ class Demo : Gateway {
                     }
                 if (status == "running" && history.any { it.str("status") == "running" })
                     throw ApiError(17001)
-                val updated = replace(getActionsHistory, old.with("status" to status))
-                if (status == "running") runningSince = System.nanoTime()
+                val now = ticks()
+                val total = duration(old, now)
+                val updated =
+                    replace(
+                        getActionsHistory,
+                        old.with("status" to status, "elapsed_seconds" to total / 1000),
+                    )
+                elapsedMs[old.id] = total
+                if (status == "running") runningSince = now
+                if (status == "completed") completedDays.add(LocalDate.now())
                 updated
             }
-            getGrowthOverview ->
+            getGrowthOverview -> {
+                val completed = history.filter { it.str("status") == "completed" }
                 obj(
-                    "completed" to history.count { it.str("status") == "completed" },
-                    "active_days" to if (history.any { it.str("status") == "completed" }) 1 else 0,
+                    "completed" to completed.size,
+                    "duration_seconds" to completed.sumOf { it.num("elapsed_seconds") },
+                    "active_days" to completedDays.size,
+                    "categories" to
+                        completed
+                            .mapNotNull {
+                                suggestions[it.str("recommendation_id")]?.str("category_id")
+                            }
+                            .distinct()
+                            .size,
+                    "badges" to list(getAchievements).size,
                 )
-            postActionsIdFeedback,
-            postRecommendationsIdFeedback -> {
-                if (
-                    b.flag("allow_personalization") &&
-                        settings.flag("feedback_use") &&
-                        b.str("text").isNotBlank()
-                )
-                    add(
-                        getMemoriesCandidates,
-                        obj("proposed" to obj("content" to b.str("text"), "category" to "interest")),
-                    )
-                add(getFeedbackHistory, obj("entry" to b))
             }
-            deleteFeedbackId -> remove(getFeedbackHistory)
+            postActionsIdFeedback,
+            postRecommendationsIdFeedback ->
+                proposeFeedback(add(getFeedbackHistory, obj("entry" to b)))
+            deleteFeedbackId -> remove(getFeedbackHistory).also { invalidateCandidate(s.id) }
             postMemoriesCandidatesIdReject -> remove(getMemoriesCandidates)
             postMemoriesCandidatesIdConfirm,
             postMemories -> {
@@ -649,7 +759,8 @@ class Demo : Gateway {
                 ack
             }
             getMemoriesId -> row(getMemories)
-            patchFeedbackId -> replace(getFeedbackHistory, Obj(row(getFeedbackHistory) + b))
+            patchFeedbackId ->
+                proposeFeedback(replace(getFeedbackHistory, Obj(row(getFeedbackHistory) + b)))
             getUsersMeOverview -> {
                 val selected = list(getUsersMeInterests)
                 val targets = list(getUsersMeGoals)

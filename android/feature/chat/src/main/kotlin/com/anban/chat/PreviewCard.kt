@@ -51,19 +51,24 @@ internal fun PreviewCard(block: Obj, message: Obj, vm: ClientModel) {
             Hint("预览已过期，请重新发起")
             return@Panel
         }
-        Hint("本机时间 · ${preview.expires.displayTime()} 前有效")
-        if (preview.partial && editable)
-            Hint(if ("quiet_start" in preview.changes) "只保存勾选项，免打扰起止时间需一起调整" else "只保存勾选的变更")
-        preview.changes.forEach { (name, raw) ->
-            val field = fieldLabel(name)
+        if (preview.operation.kind == "schedule_card") SchedulePreview(preview)
+        else {
+            Hint("本机时间 · ${preview.expires.displayTime()} 前有效")
             if (preview.partial && editable)
-                Toggle(field, name in selected) { selected = preview.toggle(selected, name, it) }
-            else Text(field)
-            if (name == "range") Hint(describe(raw))
-            else {
-                val change = raw.obj()
-                Hint("原来  " + describe(change["before"], name))
-                Text("改为  " + describe(change["after"], name))
+                Hint(if ("quiet_start" in preview.changes) "只保存勾选项，免打扰起止时间需一起调整" else "只保存勾选的变更")
+            preview.changes.forEach { (name, raw) ->
+                val field = fieldLabel(name)
+                if (preview.partial && editable)
+                    Toggle(field, name in selected) {
+                        selected = preview.toggle(selected, name, it)
+                    }
+                else Text(field)
+                if (name == "range") Hint(describe(raw))
+                else {
+                    val change = raw.obj()
+                    Hint("原来  " + describe(change["before"], name))
+                    Text("改为  " + describe(change["after"], name))
+                }
             }
         }
         if (preview.conflicts.isNotEmpty()) {

@@ -22,7 +22,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anban.data.ClientModel
 import com.anban.designsystem.*
 import com.anban.model.*
+import com.anban.network.CallSpec
 import com.anban.network.Op.*
+import com.anban.network.PendingWrite
 import com.anban.network.uploadImage
 import java.util.Locale
 import kotlinx.serialization.json.*
@@ -177,6 +179,8 @@ private val grades = listOf("大一", "大二", "大三", "大四", "大五", "�
 private fun ColumnScope.Basics(vm: ClientModel, profile: Obj, saved: () -> Unit) {
     var fields by remember(profile) { mutableStateOf(empty) }
     var avatar by remember(profile) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val submission = remember(profile) { PendingWrite() }
+    var uploadedAvatar by remember(avatar) { mutableStateOf<String?>(null) }
     fun read(key: String) = if (key in fields) fields.str(key) else profile.str(key)
     fun edit(key: String, text: String) {
         fields =
@@ -198,7 +202,7 @@ private fun ColumnScope.Basics(vm: ClientModel, profile: Obj, saved: () -> Unit)
             vm.run {
                 val image = avatar
                 var body = fields
-                if (image != null) {
+                if (image != null && uploadedAvatar == null) {
                     val config =
                         get(getFilesConfig).rows().firstOrNull { it.str("purpose") == "avatar" }
                             ?: throw com.anban.common.ApiError(15004)
@@ -209,12 +213,10 @@ private fun ColumnScope.Basics(vm: ClientModel, profile: Obj, saved: () -> Unit)
                     )
                         throw com.anban.common.ApiError(15004)
                     if (bytes.size > config.num("max_bytes")) throw com.anban.common.ApiError(15002)
-                    body =
-                        body.with(
-                            "avatar_file_id" to api.uploadImage("avatar", bytes, "image/jpeg")
-                        )
+                    uploadedAvatar = api.uploadImage("avatar", bytes, "image/jpeg")
                 }
-                send(patchUsersMeProfile, body = body)
+                if (image != null) body = body.with("avatar_file_id" to uploadedAvatar)
+                submission.submit(api, CallSpec(patchUsersMeProfile, body = body))
                 saved()
             }
         },

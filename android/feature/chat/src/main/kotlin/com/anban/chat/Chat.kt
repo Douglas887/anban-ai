@@ -1,9 +1,13 @@
 package com.anban.chat
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -11,7 +15,6 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.DirectionsWalk
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -22,9 +25,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.*
@@ -37,11 +41,13 @@ import com.anban.model.*
 import com.anban.network.*
 import com.anban.network.Op.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.serialization.json.*
 
 // Per-user, in-memory drafts only. The authenticated root owns this state.
 class ChatWorkspace {
     internal var target by mutableStateOf("")
+    internal var showRooms by mutableStateOf(false)
 
     fun openMessage(room: String, message: String) {
         selected = room
@@ -68,9 +74,18 @@ fun Chat(vm: ClientModel, go: (String) -> Unit, workspace: ChatWorkspace) {
     LaunchedEffect(workspace) {
         if (workspace.selected.isEmpty()) workspace.selected = state.task?.resource.orEmpty()
     }
-    var topic by remember { mutableStateOf("") }
-    var manage by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    var topic by remember(workspace.showRooms) { mutableStateOf("") }
+    var manage by workspace::showRooms
+    Box(
+        Modifier.fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(companionSky, paper),
+                    endY = with(androidx.compose.ui.platform.LocalDensity.current) { 145.dp.toPx() },
+                )
+            ),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         Column(Modifier.widthIn(max = 640.dp).fillMaxSize().padding(horizontal = 20.dp)) {
             Load(vm, getConversations) { result ->
                 val items = result.rows()
@@ -78,27 +93,16 @@ fun Chat(vm: ClientModel, go: (String) -> Unit, workspace: ChatWorkspace) {
                     items.find { it.id == workspace.selected }
                         ?: items.find { it.str("kind") == "main" }
                         ?: return@Load
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        room.str("title").ifBlank { "主陪伴" },
-                        modifier = Modifier.weight(1f),
-                        fontWeight = FontWeight.SemiBold,
-                        color = ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    TextButton({ go("memory") }) { Text("记忆", fontSize = 14.sp) }
-                    TextButton({
-                        topic = ""
-                        manage = true
-                    }) {
-                        Icon(Icons.Outlined.Forum, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("切换会话", fontSize = 14.sp)
+                if (room.str("kind") == "topic") {
+                    TextButton({ manage = true }, Modifier.fillMaxWidth()) {
+                        Text(
+                            room.str("title"),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Icon(Icons.Rounded.KeyboardArrowDown, "切换会话", Modifier.size(20.dp))
                     }
                 }
                 key(room.id) {
@@ -213,6 +217,34 @@ private fun ColumnScope.ThreadView(
     with(draft) {
         var focused by remember { mutableStateOf(false) }
         val scroll = rememberScrollState()
+        var following by remember(room) { mutableStateOf(workspace.target.isBlank()) }
+        var welcome by remember(room) { mutableStateOf(false) }
+        var sentId by remember(room) { mutableStateOf("") }
+        val tick = selectionTick()
+        val navigation =
+            remember(scroll) {
+                object : NestedScrollConnection {
+                    override fun onPostScroll(
+                        consumed: Offset,
+                        available: Offset,
+                        source: NestedScrollSource,
+                    ): Offset {
+                        if (consumed.y != 0f) following = !scroll.canScrollForward
+                        return Offset.Zero
+                    }
+                }
+            }
+        // Follow measured content and viewport changes, including IME animation and SSE deltas.
+        // Programmatic scrolling must never take over an active user gesture.
+        LaunchedEffect(following, workspace.target, scroll, welcome) {
+            if (following && !welcome && workspace.target.isBlank()) {
+                snapshotFlow { scroll.maxValue }
+                    .collectLatest { bottom ->
+                        if (bottom != Int.MAX_VALUE && scroll.value != bottom)
+                            scroll.scrollTo(bottom)
+                    }
+            }
+        }
         val focus = androidx.compose.ui.platform.LocalFocusManager.current
         val picker =
             androidx.activity.compose.rememberLauncherForActivityResult(
@@ -222,173 +254,207 @@ private fun ColumnScope.ThreadView(
             ) { uris ->
                 if (uris.isNotEmpty()) vm.run { files = photos(uris, "chat", files) }
             }
-        Column(
-            Modifier.weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(scroll)
-                .padding(top = 4.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Load(vm, getConversationsIdMessages, room) { response ->
-                val messages = response.rows()
-                LaunchedEffect(messages.firstOrNull()?.id, state.task?.task) {
-                    if (
-                        workspace.target.isNotBlank() && messages.none { it.id == workspace.target }
-                    ) {
-                        vm.notice("该消息不在当前记录中，请加载更早的对话")
-                        workspace.target = ""
-                    }
-                    if (messages.isNotEmpty() && workspace.target.isBlank()) {
-                        delay(110)
-                        scroll.animateScrollTo(scroll.maxValue)
-                    }
-                }
-                if (messages.isEmpty() && state.task == null) {
-                    Starters { label ->
-                        draft.text =
-                            if (text.isBlank() || prompts.flatten().any { it.first == text }) label
-                            else text.trimEnd() + " " + label
-                        focus.clearFocus()
-                    }
-                }
-                messages.asReversed().forEach { msg ->
-                    key(msg.id) {
-                        if (workspace.target == msg.id) {
-                            val locator = remember {
-                                androidx.compose.foundation.relocation.BringIntoViewRequester()
-                            }
-                            Box(Modifier.bringIntoViewRequester(locator)) { Hint("来自消息中心") }
-                            LaunchedEffect(msg.id) {
-                                delay(250)
-                                locator.bringIntoView()
-                                workspace.target = ""
-                            }
-                        }
-                        val mine = msg.str("sender") == "user"
-                        val active =
-                            msg.str("status") == "completed" && msg.str("is_selected") != "false"
-                        var more by remember { mutableStateOf(false) }
-                        Column(
-                            Modifier.fillMaxWidth(),
-                            horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val viewport = maxHeight
+            Column(
+                Modifier.fillMaxSize()
+                    .testTag("chat-history")
+                    .nestedScroll(navigation)
+                    .verticalScroll(scroll)
+                    .padding(bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Load(vm, getConversationsIdMessages, room) { response ->
+                    val messages = response.rows()
+                    LaunchedEffect(workspace.target, messages) {
+                        if (
+                            workspace.target.isNotBlank() &&
+                                messages.none { it.id == workspace.target }
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (!mine) {
-                                    Icon(
-                                        Icons.Outlined.ChatBubbleOutline,
-                                        null,
-                                        tint = pine,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                }
-                                Text(if (mine) "我" else "安伴", color = muted, fontSize = 13.sp)
-                                IconButton({ more = !more }, Modifier.size(44.dp)) {
-                                    Icon(
-                                        Icons.Rounded.MoreHoriz,
-                                        "消息操作",
-                                        Modifier.size(20.dp),
-                                        tint = muted,
-                                    )
-                                }
-                            }
-                            Column(
-                                Modifier.then(
-                                    if (mine)
-                                        Modifier.fillMaxWidth(.88f)
-                                            .wrapContentWidth(Alignment.End)
-                                            .background(
-                                                sage,
-                                                RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp),
-                                            )
-                                            .padding(14.dp)
-                                    else Modifier.fillMaxWidth()
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
+                            vm.notice("该消息不在当前记录中，请加载更早的对话")
+                            workspace.target = ""
+                            following = true
+                        }
+                    }
+                    if (messages.isEmpty() && state.task == null) {
+                        DisposableEffect(room) {
+                            welcome = true
+                            onDispose { welcome = false }
+                        }
+                        Starters(text, viewport, enabled = !state.busy) { label ->
+                            draft.text =
                                 if (
-                                    msg.str("text").isNotBlank() &&
-                                        msg.list("blocks").none { it.str("type") == "text" }
+                                    text.isBlank() ||
+                                        prompts.any { group -> group.any { it.first == text } }
                                 )
-                                    Text(msg.str("text"))
-                                msg["file_ids"]?.jsonArray?.forEach {
-                                    Picture(vm, it.jsonPrimitive.content)
+                                    label
+                                else if (text.endsWith(" $label")) text
+                                else text.trimEnd() + " " + label
+                            focus.clearFocus()
+                        }
+                    }
+                    messages.asReversed().forEach { msg ->
+                        key(msg.id) {
+                            if (workspace.target == msg.id) {
+                                val locator = remember {
+                                    androidx.compose.foundation.relocation.BringIntoViewRequester()
                                 }
-                                msg.list("blocks").forEach { block ->
-                                    key(block.str("block_id")) { Block(block, active, vm, go, msg) }
+                                Box(Modifier.bringIntoViewRequester(locator)) { Hint("来自消息中心") }
+                                LaunchedEffect(msg.id) {
+                                    following = false
+                                    withFrameNanos {}
+                                    locator.bringIntoView()
+                                    workspace.target = ""
                                 }
-                                if (msg.str("status") == "interrupted") Hint("回答未完成")
                             }
-                            if (more)
-                                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            val mine = msg.str("sender") == "user"
+                            val active =
+                                msg.str("status") == "completed" &&
+                                    msg.str("is_selected") != "false"
+                            var more by remember { mutableStateOf(false) }
+                            // Only the server-acknowledged message enters, never paged history.
+                            val fresh = mine && sentId.isNotBlank() && msg.id == sentId
+                            Column(
+                                if (fresh) Modifier.fillMaxWidth().sentBubble()
+                                else Modifier.fillMaxWidth(),
+                                horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!mine) {
+                                        CompanionMark(Modifier.size(22.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(if (mine) "我" else "安伴", color = muted, fontSize = 13.sp)
+                                    IconButton(
+                                        {
+                                            tick()
+                                            more = !more
+                                        },
+                                        Modifier.size(44.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.MoreHoriz,
+                                            "消息操作",
+                                            Modifier.size(20.dp),
+                                            tint = muted,
+                                        )
+                                    }
+                                }
+                                Column(
+                                    Modifier.then(
+                                        if (mine)
+                                            Modifier.fillMaxWidth(.88f)
+                                                .wrapContentWidth(Alignment.End)
+                                                .background(
+                                                    sage,
+                                                    RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp),
+                                                )
+                                                .padding(14.dp)
+                                        else Modifier.fillMaxWidth()
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
                                     if (
-                                        mine &&
-                                            msg.id ==
-                                                messages
-                                                    .firstOrNull { it.str("sender") == "user" }
-                                                    ?.id
+                                        msg.str("text").isNotBlank() &&
+                                            msg.list("blocks").none { it.str("type") == "text" }
                                     )
-                                        Link("编辑", !state.busy && edit == null) {
-                                            beforeEdit = text
-                                            beforeEditFiles = files
-                                            files =
-                                                msg["file_ids"]?.jsonArray.orEmpty().map {
-                                                    it.jsonPrimitive.content
-                                                }
-                                            edit = msg
-                                            text = msg.str("text")
+                                        Text(msg.str("text"))
+                                    msg["file_ids"]?.jsonArray?.forEach {
+                                        Picture(vm, it.jsonPrimitive.content)
+                                    }
+                                    msg.list("blocks").forEach { block ->
+                                        key(block.str("block_id")) {
+                                            Block(block, active, vm, go, msg)
                                         }
-                                    if (!mine && msg.str("is_selected") == "false")
-                                        Link("选用此版") {
+                                    }
+                                    if (msg.str("status") == "interrupted") Hint("回答未完成")
+                                }
+                                AnimatedVisibility(
+                                    more,
+                                    enter = fadeIn() + expandVertically(),
+                                    exit = fadeOut() + shrinkVertically(),
+                                ) {
+                                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                        if (
+                                            mine &&
+                                                msg.id ==
+                                                    messages
+                                                        .firstOrNull { it.str("sender") == "user" }
+                                                        ?.id
+                                        )
+                                            Link("编辑", !state.busy && edit == null) {
+                                                beforeEdit = text
+                                                beforeEditFiles = files
+                                                files =
+                                                    msg["file_ids"]?.jsonArray.orEmpty().map {
+                                                        it.jsonPrimitive.content
+                                                    }
+                                                edit = msg
+                                                text = msg.str("text")
+                                            }
+                                        if (!mine && msg.str("is_selected") == "false")
+                                            Link("选用此版") {
+                                                vm.run {
+                                                    send(
+                                                        postMessagesIdSelect,
+                                                        msg.id,
+                                                        obj("version" to msg.num("version")),
+                                                    )
+                                                }
+                                            }
+                                        if (!mine)
+                                            Link("重新生成", state.task == null) {
+                                                vm.run {
+                                                    vm.generate(
+                                                        room,
+                                                        send(postMessagesIdRegenerate, msg.id),
+                                                    )
+                                                }
+                                            }
+                                        Confirm("删除", "同时使关联的未执行卡片失效。") {
                                             vm.run {
                                                 send(
-                                                    postMessagesIdSelect,
+                                                    deleteMessagesId,
                                                     msg.id,
-                                                    obj("version" to msg.num("version")),
+                                                    query = mapOf("version" to msg.str("version")),
                                                 )
                                             }
-                                        }
-                                    if (!mine)
-                                        Link("重新生成", state.task == null) {
-                                            vm.run {
-                                                vm.generate(
-                                                    room,
-                                                    send(postMessagesIdRegenerate, msg.id),
-                                                )
-                                            }
-                                        }
-                                    Confirm("删除", "同时使关联的未执行卡片失效。") {
-                                        vm.run {
-                                            send(
-                                                deleteMessagesId,
-                                                msg.id,
-                                                query = mapOf("version" to msg.str("version")),
-                                            )
                                         }
                                     }
                                 }
-                        }
-                    }
-                }
-            }
-            state.task?.let { task ->
-                if (task.resource == room)
-                    Panel {
-                        Heading(
-                            if (state.interrupted) "连接中断"
-                            else if (state.answer.tool.isEmpty()) "正在回答…" else "正在查询…"
-                        )
-                        state.answer.blocks.forEach { Block(it, false, vm, go) }
-                        if (state.queued.isNotEmpty()) Hint("还有 ${state.queued.size} 条消息排队中")
-                        if (state.interrupted) Link("继续接收") { vm.watch(task) }
-                        Link("停止生成") {
-                            vm.run {
-                                send(postGenerationsIdCancel, task.task)
-                                if (vm.state.value.task == task) vm.watch(task)
                             }
                         }
                     }
-                else Hint("另一会话正在生成回答")
+                }
+                state.task?.let { task ->
+                    if (task.resource == room)
+                        Panel {
+                            ReplyStatus(state.interrupted, state.answer.tool.isNotEmpty())
+                            state.answer.blocks.forEach { Block(it, false, vm, go) }
+                            if (state.queued.isNotEmpty()) Hint("还有 ${state.queued.size} 条消息排队中")
+                            if (state.interrupted) Link("继续接收") { vm.watch(task) }
+                            Link("停止生成") {
+                                vm.run {
+                                    send(postGenerationsIdCancel, task.task)
+                                    if (vm.state.value.task == task) vm.watch(task)
+                                }
+                            }
+                        }
+                    else Hint("另一会话正在生成回答")
+                }
+            }
+            if (!welcome && !following && scroll.canScrollForward && workspace.target.isBlank()) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        tick()
+                        following = true
+                    },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                    containerColor = pine,
+                    contentColor = Color.White,
+                ) {
+                    Icon(Icons.Outlined.KeyboardArrowDown, "回到底部")
+                }
             }
         }
         val generatingHere = state.task?.resource == room
@@ -399,6 +465,7 @@ private fun ColumnScope.ThreadView(
                 (text.isNotBlank() || files.isNotEmpty())
         fun sendMessage(mode: String = "") {
             if (!canSend) return
+            tick()
             if (generatingHere && mode.isEmpty()) {
                 chooseMode = true
                 return
@@ -418,7 +485,10 @@ private fun ColumnScope.ThreadView(
                     outgoing?.takeIf { it.op == next.op && it.id == next.id && it.body == body }
                         ?: next
                 outgoing = req
-                vm.generate(room, api.call(req).obj(), mode == "interrupt")
+                val task = api.call(req).obj()
+                sentId = task.str("message_id")
+                following = true
+                vm.generate(room, task, mode == "interrupt")
                 outgoing = null
                 text = if (edit == null) "" else beforeEdit
                 files = if (edit == null) emptyList() else beforeEditFiles
@@ -428,12 +498,20 @@ private fun ColumnScope.ThreadView(
             }
         }
         val outline by
-            animateColorAsState(if (focused) pine else Color(0xffcbded6), label = "input")
+            animateColorAsState(
+                if (focused) pine else if (canSend) Color(0xFF78BEAA) else Color(0xffDCE8E3),
+                tween(190),
+                label = "input",
+            )
+        val inputShape = RoundedCornerShape(29.dp)
+        val elevation by
+            animateDpAsState(if (focused || canSend) 6.dp else 3.dp, label = "draft elevation")
         Column(
             Modifier.fillMaxWidth()
                 .padding(vertical = 10.dp)
-                .background(Color.White, panelShape)
-                .border(if (focused) 1.5.dp else 1.dp, outline, panelShape)
+                .shadow(elevation, inputShape, ambientColor = pine, spotColor = Color(0xFF478476))
+                .background(Color.White, inputShape)
+                .border(if (focused) 1.5.dp else 1.dp, outline, inputShape)
                 .animateContentSize()
                 .padding(5.dp)
         ) {
@@ -481,6 +559,7 @@ private fun ColumnScope.ThreadView(
                 IconButton(
                     enabled = !state.busy && files.size < 10,
                     onClick = {
+                        tick()
                         picker.launch(
                             androidx.activity.result.PickVisualMediaRequest(
                                 androidx.activity.result.contract.ActivityResultContracts
@@ -491,7 +570,7 @@ private fun ColumnScope.ThreadView(
                     },
                 ) {
                     Icon(
-                        Icons.Outlined.AddPhotoAlternate,
+                        Icons.Outlined.Image,
                         if (files.isEmpty()) "添加图片" else "继续添加图片",
                         tint = pine,
                     )
@@ -509,7 +588,13 @@ private fun ColumnScope.ThreadView(
                     trailingIcon =
                         if (text.isNotEmpty()) {
                             {
-                                IconButton(onClick = { text = "" }, enabled = !state.busy) {
+                                IconButton(
+                                    onClick = {
+                                        tick()
+                                        text = ""
+                                    },
+                                    enabled = !state.busy,
+                                ) {
                                     Icon(Icons.Rounded.Close, "清空输入", Modifier.size(18.dp))
                                 }
                             }
@@ -523,117 +608,7 @@ private fun ColumnScope.ThreadView(
                             unfocusedIndicatorColor = Color.Transparent,
                         ),
                 )
-                FilledIconButton(
-                    enabled = canSend,
-                    modifier = Modifier.size(48.dp),
-                    colors =
-                        IconButtonDefaults.filledIconButtonColors(
-                            disabledContainerColor = paper,
-                            disabledContentColor = muted,
-                        ),
-                    onClick = { sendMessage() },
-                ) {
-                    Icon(
-                        Icons.Rounded.ArrowUpward,
-                        "发送",
-                        tint = if (canSend) Color.White else muted,
-                    )
-                }
-            }
-        }
-    }
-}
-
-private val prompts =
-    listOf(
-        listOf(
-            "还有五分钟，想拍照" to Icons.Outlined.PhotoCamera,
-            "有点累，想放松一下" to Icons.Outlined.Spa,
-            "想给今天安排一点运动" to Icons.AutoMirrored.Outlined.DirectionsWalk,
-        ),
-        listOf(
-            "想听首歌，换个心情" to Icons.Outlined.Headphones,
-            "今天有什么日程？" to Icons.Outlined.Event,
-            "给我一个画画的灵感" to Icons.Outlined.Palette,
-        ),
-        listOf(
-            "下节课前能做什么？" to Icons.Outlined.Spa,
-            "明天下午三点安排十分钟摄影" to Icons.Outlined.PhotoCamera,
-            "查一下我的成长统计" to Icons.Outlined.Event,
-        ),
-    )
-
-@Composable
-private fun Starters(choose: (String) -> Unit) {
-    var group by remember { mutableIntStateOf(0) }
-    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val compact = typing || LocalConfiguration.current.screenHeightDp < 700
-    val tick = selectionTick()
-    if (!typing)
-        Column(
-            Modifier.fillMaxWidth()
-                .padding(top = if (compact) 2.dp else 30.dp, bottom = if (compact) 0.dp else 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            CompanionMark(Modifier.size(if (compact) 50.dp else 76.dp))
-            Spacer(Modifier.height(if (compact) 6.dp else 16.dp))
-            Text(
-                "今天想聊点什么？",
-                fontWeight = FontWeight.Bold,
-                fontSize = if (compact) 23.sp else 27.sp,
-                lineHeight = 34.sp,
-                color = ink,
-            )
-            if (!compact) {
-                Spacer(Modifier.height(6.dp))
-                Hint("聊聊近况，或一起安排这段课间。")
-            }
-        }
-    Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("试试这样问", fontSize = 14.sp, color = muted, modifier = Modifier.weight(1f))
-            TextButton(
-                {
-                    tick()
-                    group = (group + 1) % prompts.size
-                },
-                contentPadding = PaddingValues(horizontal = 6.dp),
-            ) {
-                Icon(Icons.Rounded.Refresh, null, Modifier.size(17.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("换一组", fontSize = 14.sp)
-            }
-        }
-        Crossfade(group, animationSpec = tween(175), label = "prompts") { page ->
-            Column(
-                Modifier.fillMaxWidth()
-                    .clip(panelShape)
-                    .background(Color.White)
-                    .border(1.dp, line, panelShape)
-            ) {
-                prompts[page].forEachIndexed { i, (label, glyph) ->
-                    if (i > 0)
-                        HorizontalDivider(
-                            Modifier.padding(start = 64.dp, end = 16.dp),
-                            color = line,
-                        )
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable(role = Role.Button, onClickLabel = "填入输入框") { choose(label) }
-                            .padding(horizontal = 14.dp, vertical = if (compact) 7.dp else 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Emblem(
-                            glyph,
-                            listOf(honey, sage, Color(0xffe6effd))[i],
-                            listOf(Color(0xff965313), pine, Color(0xff336581))[i],
-                            38,
-                        )
-                        Text(label, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                        Icon(Icons.Rounded.NorthWest, null, Modifier.size(18.dp), tint = muted)
-                    }
-                }
+                SendControl(canSend) { sendMessage() }
             }
         }
     }

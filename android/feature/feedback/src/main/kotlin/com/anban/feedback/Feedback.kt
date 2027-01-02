@@ -38,6 +38,7 @@ fun Feedback(vm: ClientModel, go: (String) -> Unit) {
     Page(if (completed) "" else "感觉怎么样？") {
         if (completed) {
             key(target.id) { ExplorationProgress(vm, celebrating = true) }
+            Hint("本次计时 ${actionDuration(target.num("elapsed_seconds"))}")
             Title("感觉怎么样？")
         }
         Hint("不想回答也没关系。长期记忆会另外征求你的同意。")

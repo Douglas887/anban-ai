@@ -24,6 +24,7 @@ data class ScreenState(
     val queued: List<Pending> = emptyList(),
     val answer: Answer = Answer(),
     val interrupted: Boolean = false,
+    val lastAnswerAt: Long? = null,
     val action: Obj = empty,
     val actionUpdatedAt: Long = 0L,
     val plan: ActionPlan? = null,
@@ -192,13 +193,15 @@ open class ClientModel(val repo: Repository) : ViewModel() {
             change { it.copy(queued = it.queued + task) }
     }
 
-    private fun advance(task: Pending) {
+    private fun advance(task: Pending, completed: Boolean = false) {
         if (state.value.task != task) return
         val next = state.value.queued.firstOrNull()
         change {
             it.copy(
                 task = null,
                 queued = it.queued.drop(1),
+                lastAnswerAt =
+                    if (completed) android.os.SystemClock.elapsedRealtime() else it.lastAnswerAt,
                 revision = it.revision + 1,
                 interrupted = false,
             )
@@ -214,7 +217,7 @@ open class ClientModel(val repo: Repository) : ViewModel() {
                 try {
                     repo.follow(task) { a -> change { it.copy(answer = a) } }
                     if (state.value.answer.status == "error") notice("回答已中断，可以重新生成")
-                    advance(task)
+                    advance(task, completed = state.value.answer.status == "done")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

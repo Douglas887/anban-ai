@@ -100,35 +100,81 @@ fun Profile(vm: ClientModel, go: (String) -> Unit, editBasics: Boolean = false) 
                 }
                 Hint("还需在每条反馈中单独选择。关闭后不影响已确认的记忆。")
             }
-        }
-        Fold(Icons.Outlined.History, "反馈记录") {
-            Load(vm, getFeedbackHistory) { list ->
-                if (list.rows().isEmpty()) Hint("还没有提交过反馈")
-                list.rows().forEach { f ->
-                    Panel {
-                        val input = f.child("entry")
-                        Text(input.str("text").ifEmpty { "评价 " + input.str("rating") })
-                        var edit by remember(f) { mutableStateOf(input.str("text")) }
-                        Field("补充感受", edit) { edit = it }
-                        Confirm("更新反馈", edit, edit.isNotBlank() && edit != input.str("text")) {
-                            vm.run {
-                                send(
-                                    patchFeedbackId,
-                                    f.id,
-                                    obj(
-                                        "version" to f.num("version"),
-                                        "entry" to input.with("text" to edit),
-                                    ),
+            Fold(Icons.Outlined.History, "反馈记录") {
+                val enabled = s.flag("feedback_use")
+                if (!enabled) Hint("总开关已关闭，所有反馈都暂停用于推荐。仍可撤销单条授权。")
+                Load(vm, getFeedbackHistory) { list ->
+                    if (list.rows().isEmpty()) Hint("还没有提交过反馈")
+                    list.rows().forEach { f ->
+                        key(f.id) {
+                            Panel {
+                                val input = f.child("entry")
+                                val allowed = input.flag("allow_personalization")
+                                val text = input.str("text")
+                                Text(
+                                    text.ifBlank {
+                                        input
+                                            .str("rating")
+                                            .takeIf { it.isNotEmpty() }
+                                            ?.let { "评分 $it / 4" } ?: "标签反馈"
+                                    }
                                 )
-                            }
-                        }
-                        Confirm("删除反馈", "后续推荐不再引用该反馈，独立记忆保留。") {
-                            vm.run {
-                                send(
-                                    deleteFeedbackId,
-                                    f.id,
-                                    query = mapOf("version" to f.str("version")),
+                                Hint(
+                                    when {
+                                        !allowed -> "本条未授权"
+                                        !enabled -> "本条已授权 · 已暂停"
+                                        else -> "本条已授权用于推荐"
+                                    }
                                 )
+                                if (allowed || enabled) {
+                                    val label = if (allowed) "撤销本条授权" else "授权本条用于推荐"
+                                    val message =
+                                        if (allowed) "撤销后，后续推荐不再使用这条反馈。已确认的记忆将保留。"
+                                        else "允许将这条反馈用于今后的个性化推荐？保存长期记忆仍需另行确认。"
+                                    Confirm(label, message, !state.busy) {
+                                        vm.run {
+                                            send(
+                                                patchFeedbackId,
+                                                f.id,
+                                                obj(
+                                                    "version" to f.num("version"),
+                                                    "entry" to
+                                                        input.with(
+                                                            "allow_personalization" to !allowed
+                                                        ),
+                                                ),
+                                            )
+                                            vm.notice(if (allowed) "已撤销本条授权" else "已授权本条反馈")
+                                        }
+                                    }
+                                }
+                                var edit by remember(f.id, text) { mutableStateOf(text) }
+                                Field("补充感受", edit) { edit = it }
+                                Confirm(
+                                    "更新反馈",
+                                    edit,
+                                    edit.isNotBlank() && edit != input.str("text"),
+                                ) {
+                                    vm.run {
+                                        send(
+                                            patchFeedbackId,
+                                            f.id,
+                                            obj(
+                                                "version" to f.num("version"),
+                                                "entry" to input.with("text" to edit),
+                                            ),
+                                        )
+                                    }
+                                }
+                                Confirm("删除反馈", "后续推荐不再引用该反馈，独立记忆保留。") {
+                                    vm.run {
+                                        send(
+                                            deleteFeedbackId,
+                                            f.id,
+                                            query = mapOf("version" to f.str("version")),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

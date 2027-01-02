@@ -22,6 +22,22 @@ import com.anban.data.ClientModel
 import com.anban.model.*
 import com.anban.network.Op.getGrowthOverview
 
+/** Use the server's whole seconds. Never substitute a planned duration. */
+fun actionDuration(seconds: Int, completed: Boolean = true): String {
+    if (seconds <= 0) return if (completed) "未计时或不足 1 秒" else "0 秒"
+    val hours = seconds / 3600
+    val minutes = (seconds / 60) % 60
+    val remainder = seconds % 60
+    return listOfNotNull(
+            if (hours > 0) "$hours 小时" else null,
+            if (minutes > 0) (if (remainder == 0) "$minutes 分钟" else "$minutes 分") else null,
+            if (remainder > 0)
+                "${if (seconds >= 60) remainder.toString().padStart(2, '0') else remainder} 秒"
+            else null,
+        )
+        .joinToString(" ")
+}
+
 // Local visual milestones derived from Growth. Server-issued badges remain in action history.
 private data class Milestone(
     val goal: Int,
@@ -44,6 +60,8 @@ private val milestones =
 fun ExplorationProgress(vm: ClientModel, celebrating: Boolean = false) {
     Load(vm, getGrowthOverview) { data ->
         val count = data.obj().num("completed")
+        val days = data.obj().num("active_days")
+        val elapsed = actionDuration(data.obj().num("duration_seconds"), count > 0)
         val earned = milestones.firstOrNull { celebrating && it.goal == count }
         val next = milestones.firstOrNull { it.goal > count }
         val goal = earned ?: next
@@ -121,6 +139,9 @@ fun ExplorationProgress(vm: ClientModel, celebrating: Boolean = false) {
                         color = Color(0xFF416B60),
                     )
                 }
+                if (!celebrating && count > 0) {
+                    Text("累计计时 $elapsed", fontSize = 13.sp, color = pine)
+                }
                 LinearProgressIndicator(
                     progress = { progress.value },
                     modifier = Modifier.fillMaxWidth(.94f).height(7.dp).clip(CircleShape),
@@ -148,7 +169,7 @@ fun ExplorationProgress(vm: ClientModel, celebrating: Boolean = false) {
                 }
             }
         }
-        if (open) CollectionSheet(count, data.obj().num("active_days")) { open = false }
+        if (open) CollectionSheet(count, days, elapsed) { open = false }
     }
 }
 
@@ -180,7 +201,7 @@ private fun Medal(item: Milestone, lit: Boolean, modifier: Modifier = Modifier) 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CollectionSheet(count: Int, days: Int, close: () -> Unit) {
+private fun CollectionSheet(count: Int, days: Int, elapsed: String, close: () -> Unit) {
     val lit = milestones.count { count >= it.goal }
     ModalBottomSheet(
         onDismissRequest = close,
@@ -197,7 +218,12 @@ private fun CollectionSheet(count: Int, days: Int, close: () -> Unit) {
                 Spacer(Modifier.weight(1f))
                 Text("已点亮 $lit / ${milestones.size}", color = pine, fontWeight = FontWeight.Bold)
             }
-            Hint("累计完成 $count 次  ·  活跃 $days 天")
+            Spacer(Modifier.height(12.dp))
+            Panel(sage) {
+                Hint("累计完成 $count 次  ·  活跃 $days 天")
+                Text("累计计时 $elapsed", fontWeight = FontWeight.Bold, color = pine, fontSize = 19.sp)
+                Hint("只统计已完成行动的实际计时。每次取整秒后累加，暂停时间不计入。")
+            }
             milestones.chunked(3).forEach { group ->
                 Row(Modifier.padding(top = 24.dp)) {
                     group.forEach { item ->

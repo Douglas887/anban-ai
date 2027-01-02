@@ -8,6 +8,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anban.data.*
 import com.anban.designsystem.*
 import com.anban.model.*
@@ -20,18 +22,54 @@ import kotlinx.serialization.json.*
 @Composable
 fun Memory(vm: ClientModel, go: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
+    val state by vm.state.collectAsStateWithLifecycle()
+    var refreshKey by remember { mutableIntStateOf(0) }
+    var resumedBefore by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    // Suggestions can arrive after SSE done. Only recheck while this page is visible.
+    LifecycleResumeEffect(state.lastAnswerAt) {
+        if (resumedBefore) refreshKey++ else resumedBefore = true
+        val finished = state.lastAnswerAt
+        val job =
+            scope.launch {
+                if (finished == null) return@launch
+                for (offset in listOf(2_000L, 5_000L, 9_000L)) {
+                    val wait = finished + offset - android.os.SystemClock.elapsedRealtime()
+                    if (wait <= 0L) continue
+                    checking = true
+                    delay(wait)
+                    if (!vm.state.value.busy) refreshKey++
+                }
+                checking = false
+            }
+        onPauseOrDispose {
+            job.cancel()
+            checking = false
+        }
+    }
     fun entry(content: String, short: Boolean, category: String = "interest"): Obj {
         val data = obj("content" to content, "category" to category)
         return if (short) data.with("valid_until" to OffsetDateTime.now().plusDays(7)) else data
     }
     Page("记忆管理", "由你决定哪些偏好可以带到下一次对话。") {
         MenuRow(Icons.Outlined.Forum, "回到陪伴", "试试下一次推荐") { go("chat") }
-        Heading("等待确认")
-        Load(vm, getMemoriesCandidates) { list ->
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Heading("等待确认")
+            Link("刷新提议", !state.busy) { refreshKey++ }
+        }
+        if (checking) Hint("新提议可能稍后出现，将自动刷新。只有你确认后才会保存。")
+        Load(vm, getMemoriesCandidates, refreshKey = refreshKey) { list ->
             // Conflicts are resolved separately. They cannot be confirmed as a new memory.
-            val pending = list.rows().filter { it.str("target_id").isBlank() }
-            if (list.rows().isEmpty()) Panel { EmptyLine(Icons.Outlined.DoneAll, "没有待确认的提议") }
-            if (pending.size < list.rows().size) Hint("部分提议与已有记忆冲突，请在下方选择如何处理。")
+            val candidates = list.rows().distinctBy { it.id }
+            val pending = candidates.filter { it.str("target_id").isBlank() }
+            if (candidates.isEmpty() && !checking)
+                Panel { EmptyLine(Icons.Outlined.DoneAll, "没有待确认的提议") }
+            if (pending.size < candidates.size) Hint("部分提议与已有记忆冲突，请在下方选择如何处理。")
             pending.forEach { c ->
                 key(c.id, c.num("version")) {
                     val proposal = c.child("proposed")
@@ -46,18 +84,20 @@ fun Memory(vm: ClientModel, go: (String) -> Unit) {
                             editedExpiry = true
                             short = it
                         }
-                        val label = when {
-                            preserve -> "按原期限保存"
-                            short -> "确认保存 7 天"
-                            else -> "确认长期保存"
-                        }
+                        val label =
+                            when {
+                                preserve -> "按原期限保存"
+                                short -> "确认保存 7 天"
+                                else -> "确认长期保存"
+                            }
                         Primary(label, edited.isNotBlank() && edited.length <= 2000) {
                             vm.run {
                                 send(
                                     postMemoriesCandidatesIdConfirm,
                                     c.id,
                                     obj(
-                                        "entry" to if (preserve) proposal.with("content" to edited)
+                                        "entry" to
+                                            if (preserve) proposal.with("content" to edited)
                                             else entry(edited, short, proposal.str("category")),
                                         "version" to c.num("version"),
                                     ),
@@ -77,33 +117,52 @@ fun Memory(vm: ClientModel, go: (String) -> Unit) {
                 }
             }
         }
-        Load(vm, getMemoriesConflicts) { list ->
-            list.rows().forEach { c ->
-                Panel(honey) {
-                    Heading("记忆冲突")
-                    Text("已有记忆：" + c.child("existing").str("content"))
-                    val proposal = c.child("candidate").child("proposed")
-                    Text("本次提议：" + proposal.str("content"))
-                    Hint("替换或合并后的期限：" + proposal.str("valid_until").ifBlank { "长期" })
-                    var merged by remember(c.id, c.num("version")) { mutableStateOf("") }
-                    Field("合并后的内容", merged) { merged = it }
-                    mapOf("replace" to "替换", "merge" to "合并", "keep" to "保留原文", "defer" to "暂缓")
-                        .forEach { (choice, label) ->
-                            Confirm(label, "按此选择处理冲突？", choice != "merge" || (merged.isNotBlank() && merged.length <= 2000)) {
-                                vm.run {
-                                    val body =
-                                        obj("version" to c.num("version"), "choice" to choice)
-                                    send(
-                                        postMemoriesConflictsIdResolve,
-                                        c.id,
-                                        if (choice == "merge") body.with("merged_content" to merged)
-                                        else body,
-                                    )
+        Load(vm, getMemoriesConflicts, refreshKey = refreshKey) { list ->
+            list
+                .rows()
+                .distinctBy { it.id }
+                .forEach { c ->
+                    key(c.id, c.num("version")) {
+                        Panel(honey) {
+                            Heading("记忆冲突")
+                            Text("已有记忆：" + c.child("existing").str("content"))
+                            val proposal = c.child("candidate").child("proposed")
+                            Text("本次提议：" + proposal.str("content"))
+                            Hint("替换或合并后的期限：" + proposal.str("valid_until").ifBlank { "长期" })
+                            var merged by remember(c.id, c.num("version")) { mutableStateOf("") }
+                            Field("合并后的内容", merged) { merged = it }
+                            mapOf(
+                                    "replace" to "替换",
+                                    "merge" to "合并",
+                                    "keep" to "保留原文",
+                                    "defer" to "暂缓",
+                                )
+                                .forEach { (choice, label) ->
+                                    Confirm(
+                                        label,
+                                        "按此选择处理冲突？",
+                                        choice != "merge" ||
+                                            (merged.isNotBlank() && merged.length <= 2000),
+                                    ) {
+                                        vm.run {
+                                            val body =
+                                                obj(
+                                                    "version" to c.num("version"),
+                                                    "choice" to choice,
+                                                )
+                                            send(
+                                                postMemoriesConflictsIdResolve,
+                                                c.id,
+                                                if (choice == "merge")
+                                                    body.with("merged_content" to merged)
+                                                else body,
+                                            )
+                                        }
+                                    }
                                 }
-                            }
                         }
+                    }
                 }
-            }
         }
         Heading("已经记住")
         Load(vm, getMemories) { list ->

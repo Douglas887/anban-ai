@@ -71,11 +71,18 @@ private fun failure(response: Response, body: ResponseBody?): ApiError {
 }
 
 class Backend(private val origin: String, private val store: Credentials) : Gateway {
+    private val reads = OkHttpClient.Builder().followRedirects(false).build()
+    // Never give a mutation an idle socket left by GET, SSE or a previous write. In
+    // particular, login and refresh cannot be replayed if only the response was lost.
     private val client =
-        OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false).build()
-    // A long SSE subscription can outlive idle pooled connections. Only GET may reconnect
-    // transparently. Mutations keep their explicit idempotency and replay rules.
-    private val reads = client.newBuilder().retryOnConnectionFailure(true).build()
+        reads
+            .newBuilder()
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .retryOnConnectionFailure(false)
+            .build()
+    // Permit fallback between DNS addresses only before a body is sent. Marking the
+    // body one-shot prevents OkHttp from replaying a possibly committed mutation.
+    private val writes = client.newBuilder().retryOnConnectionFailure(true).build()
     private val events =
         EventSources.createFactory(reads.newBuilder().readTimeout(90, TimeUnit.SECONDS).build())
     private val base by lazy {
@@ -86,7 +93,24 @@ class Backend(private val origin: String, private val store: Credentials) : Gate
         Retrofit.Builder()
             .baseUrl(base)
             .callFactory { request ->
-                (if (request.method == "GET") reads else client).newCall(request)
+                val body = request.body
+                when {
+                    request.method == "GET" -> reads.newCall(request)
+                    body == null -> client.newCall(request)
+                    else -> {
+                        val once =
+                            object : RequestBody() {
+                                override fun isOneShot() = true
+
+                                override fun contentType() = body.contentType()
+
+                                override fun contentLength() = body.contentLength()
+
+                                override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+                            }
+                        writes.newCall(request.newBuilder().method(request.method, once).build())
+                    }
+                }
             }
             .addConverterFactory(json.asConverterFactory(media))
             .build()
@@ -272,7 +296,9 @@ internal fun uploadRequest(base: HttpUrl, target: Obj, bytes: ByteArray, mime: S
     if (local) {
         val endpoint = requireNotNull(base.resolve("/" + Op.postFilesUpload.path))
         require(dst.isHttps || dst.host == "localhost")
-        require(dst.scheme == endpoint.scheme && dst.host == endpoint.host && dst.port == endpoint.port)
+        require(
+            dst.scheme == endpoint.scheme && dst.host == endpoint.host && dst.port == endpoint.port
+        )
         require(dst.encodedPath == endpoint.encodedPath && method == Op.postFilesUpload.method)
         require(dst.querySize == 2)
         require(dst.queryParameterValues("file_id") == listOf(id))

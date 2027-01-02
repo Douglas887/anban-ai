@@ -27,6 +27,13 @@ import com.anban.network.Op.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
+internal fun Obj.favoriteSnapshot(): Obj? {
+    val rec = child("recommendation")
+    val id = str("recommendation_id")
+    if (id.isBlank() || (rec.id.isNotBlank() && rec.id != id)) return null
+    return rec.child("activity").takeIf { it.str("title").isNotBlank() }
+}
+
 @Composable
 fun Explore(vm: ClientModel, go: (String) -> Unit) {
     val focus = LocalFocusManager.current
@@ -37,16 +44,43 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
     var custom by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    var descriptionInput by remember { mutableStateOf("") }
+    var descriptionInput by rememberSaveable { mutableStateOf("") }
+    val submission = remember { PendingWrite() }
+    var failure by remember { mutableStateOf<String?>(null) }
+    fun editFilters() {
+        recs = null
+        failure = null
+    }
     fun recommend(description: String = descriptionInput.trim()) {
         val count = minutes.toIntOrNull()?.takeIf { it in 1..10080 } ?: return
+        if (vm.state.value.busy) return
         descriptionInput = description
         focus.clearFocus()
+        fun unchanged() = count == minutes.toIntOrNull() && descriptionInput == description
         vm.run {
             var filters = obj("available_minutes" to count)
             if (description.isNotEmpty()) filters = filters.with("description" to description)
-            recs = api.call(CallSpec(postActivitiesRecommendations, body = filters)).rows()
-            scope.launch { scroll.animateScrollTo(0) }
+            try {
+                val rows =
+                    submission
+                        .submit(api, CallSpec(postActivitiesRecommendations, body = filters))
+                        .rows()
+                if (unchanged()) {
+                    recs = rows
+                    failure = null
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (unchanged()) {
+                    recs = null
+                    failure =
+                        if (error is java.io.IOException) "连接中断，请检查网络后重试。" else "暂时未能获取推荐，请稍后再试。"
+                }
+                throw error
+            } finally {
+                if (unchanged() && section == 0) scope.launch { scroll.animateScrollTo(0) }
+            }
         }
     }
     Page("探索", scroll = scroll) {
@@ -54,7 +88,7 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
             focus.clearFocus()
             section = it
         }
-        if ((section == 0 && recs == null) || section == 2) {
+        if ((section == 0 && recs == null && failure == null) || section == 2) {
             ExplorationProgress(vm)
         }
         if (section == 0) {
@@ -66,7 +100,7 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
                     if (custom) 3 else options.indexOf(minutes),
                 ) {
                     focus.clearFocus()
-                    recs = null
+                    editFilters()
                     custom = it == 3
                     if (!custom) minutes = options[it]
                 }
@@ -74,21 +108,48 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
                     Field("可用分钟数", minutes, keyboard = KeyboardType.Number) {
                         if (it.all(Char::isDigit)) {
                             minutes = it
-                            recs = null
+                            editFilters()
                         }
                     }
                 }
                 Field("想做什么（选填）", descriptionInput) {
                     if (it.length <= 2000) {
                         descriptionInput = it
-                        recs = null
+                        editFilters()
                     }
                 }
+                failure?.let { Hint(it + " 已保留时长和描述。") }
                 if (recs == null)
-                    Primary("推荐活动", !state.busy && (minutes.toIntOrNull() ?: 0) in 1..10080) { recommend() }
+                    Primary(
+                        if (failure != null) "重试推荐" else "推荐活动",
+                        !state.busy && (minutes.toIntOrNull() ?: 0) in 1..10080,
+                    ) {
+                        recommend()
+                    }
             }
-            if (recs?.isEmpty() == true) Hint("暂时没有符合条件的活动")
-            if (recs != null) Link("返回活动库") { recs = null }
+            if (recs?.isEmpty() == true) {
+                Panel(sage) {
+                    Heading("暂时没有符合条件的活动")
+                    Hint("已保留你的条件。可以修改上方描述，或换一个空闲时长再试。")
+                    val more =
+                        listOf(5, 10, 15, 30).firstOrNull { it > (minutes.toIntOrNull() ?: 0) }
+                    if (more != null) {
+                        Primary("按 $more 分钟推荐", !state.busy) {
+                            minutes = more.toString()
+                            custom = more > 15
+                            recommend()
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Link("调整条件", !state.busy) {
+                            editFilters()
+                            scope.launch { scroll.animateScrollTo(0) }
+                        }
+                        Link("重新推荐", !state.busy) { recommend() }
+                    }
+                }
+            }
+            if (recs != null || failure != null) Link("返回活动库") { editFilters() }
             recs?.forEach {
                 Recommendation(
                     vm,
@@ -121,7 +182,7 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
                 if (r.rows().isEmpty()) Hint("还没有预约的行动")
             }
         }
-        if (section == 0 && recs == null) {
+        if (section == 0 && recs == null && failure == null) {
             Load(vm, getActivitiesCategories) { r ->
                 if (r.rows().size > 1) Hint(r.rows().joinToString(" · ") { it.str("name") })
             }
@@ -153,25 +214,48 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
             Load(vm, getActivitiesFavorites) { list ->
                 if (list.rows().isEmpty())
                     EmptyLine(Icons.Outlined.BookmarkBorder, "还没有收藏", "可以在推荐卡片中收藏感兴趣的行动。")
-                list.rows().forEachIndexed { i, f ->
-                    val recommendation = f.str("recommendation_id")
-                    val saved = state.favorites[recommendation]
-                    Panel {
-                        Heading(saved?.str("title") ?: "收藏的行动 ${i+1}")
-                        if (saved != null) {
-                            Text(saved.str("instructions"))
-                            Link("按这个主题推荐") {
-                                section = 0
-                                custom = true
-                                minutes = saved.str("duration_minutes")
-                                recommend(saved.str("title"))
-                            }
+                LaunchedEffect(list) {
+                    list.rows().forEach { row ->
+                        row.favoriteSnapshot()?.let {
+                            vm.favorite(row.str("recommendation_id"), it)
                         }
-                        Confirm("移除收藏", "移除后已安排的日程保留。") {
-                            vm.run {
-                                send(deleteActivitiesFavoritesId, f.id)
-                                vm.favorite(recommendation, null)
-                                vm.notice("已移除收藏")
+                    }
+                }
+                list.rows().forEach { f ->
+                    val recommendation = f.str("recommendation_id")
+                    val saved = f.favoriteSnapshot() ?: state.favorites[recommendation]
+                    key(f.id) {
+                        Panel {
+                            if (saved != null) {
+                                val duration = saved.num("duration_minutes")
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    ActivityEmblem(saved)
+                                    Column(Modifier.weight(1f)) {
+                                        Heading(saved.str("title"))
+                                        if (duration > 0) Hint("$duration 分钟")
+                                    }
+                                }
+                                saved
+                                    .str("instructions")
+                                    .takeIf { it.isNotBlank() }
+                                    ?.let { Text(it) }
+                                Link("按这个主题推荐", !state.busy) {
+                                    section = 0
+                                    recs = null
+                                    minutes = duration.takeIf { it in 1..10080 }?.toString() ?: "5"
+                                    custom = minutes !in listOf("5", "10", "15")
+                                    recommend(saved.str("title"))
+                                }
+                            } else Hint("暂时无法读取活动详情，请稍后刷新")
+                            Confirm("移除收藏", "移除后已安排的日程保留。") {
+                                vm.run {
+                                    send(deleteActivitiesFavoritesId, f.id)
+                                    vm.favorite(recommendation, null)
+                                    vm.notice("已移除收藏")
+                                }
                             }
                         }
                     }
@@ -190,7 +274,9 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
                             "completed" to "已完成",
                             "cancelled" to "已中止",
                         )
-                    Link("${title[a.str("status")]} · ${a.num("elapsed_seconds")} 秒") {
+                    val status = a.str("status")
+                    val duration = actionDuration(a.num("elapsed_seconds"), status == "completed")
+                    Link("${title[status] ?: "行动"} · $duration") {
                         vm.run {
                             vm.action(get(getActionsIdProgress, a.id).obj())
                             go("action")
@@ -201,10 +287,11 @@ fun Explore(vm: ClientModel, go: (String) -> Unit) {
         }
         if (section == 2) {
             Load(vm, getAchievements) { a ->
-                if (a.rows().isNotEmpty()) Panel(sage) {
-                    Heading("已获得的成就")
-                    a.rows().forEach { Text(it.str("name")) }
-                }
+                if (a.rows().isNotEmpty())
+                    Panel(sage) {
+                        Heading("已获得的成就")
+                        a.rows().forEach { Text(it.str("name")) }
+                    }
             }
         }
     }
