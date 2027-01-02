@@ -75,3 +75,17 @@ it('uses tool-free jobs and never passes session identity, storage or object key
  await r.recognize({actor,user_id:actor.id,semester_version:1,semester_id:'s',semester:{timezone:'Asia/Shanghai'},courses:[],files:[{id:'f',object_key:'secret-path'}]} as any,new AbortController().signal);
  expect(seen).toEqual(['feedback/analyze','care/evaluate','care/generate','timetable/recognize'].map(p=>config.url+'/internal/v1/'+p));
 });
+
+it('passes only confirmed labels to AI and lets explicit interests override them',async()=>{
+ const sent:any[]=[];
+ const provider=new AiActivityProvider(config,db,async(_url,init)=>{
+  sent.push(JSON.parse(String(init?.body)));
+  return reply([]);
+ });
+ await provider.recommend({description:'休息一下'},{...context,topics:['阅读']});
+ await provider.recommend({description:'休息一下',interests:['音乐']},{...context,topics:['阅读']});
+ expect(sent[0].context.preferences).toEqual(['阅读']);
+ expect(JSON.stringify(sent[0])).not.toContain('private');
+ expect(sent[1].context.preferences).toBeUndefined();
+ expect(sent[1].filters.interests).toEqual(['音乐']);
+});

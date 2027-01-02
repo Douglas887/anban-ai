@@ -76,7 +76,7 @@ export class ToolQueries{
     const table=name==='get_activity_history'?tx.user_activities:tx.user_feedback;
     const cursor=a.cursor?await (table as any).findFirst({where:{...where,id:a.cursor}}):null;if(a.cursor&&!cursor)return denied();
     const rows:any[]=await (table as any).findMany({where:{...where,...(cursor?{OR:[{created_at:{lt:cursor.created_at}},{created_at:cursor.created_at,id:{lt:cursor.id}}]}:{})},orderBy:[{created_at:'desc'},{id:'desc'}],take:limit+1});
-    const items=await Promise.all(rows.slice(0,limit).map(async r=>{if(name==='get_activity_history')return {id:r.id,recommendation_id:r.recommendation_id,status:r.status,elapsed_seconds:Math.floor(this.activity.milliseconds(r)/1000),version:r.version,...(r.started_at?{started_at:r.started_at.toISOString()}:{}),...(r.planned_event_id?{planned_event_id:r.planned_event_id}:{})};const {analysis,...v}=await this.feedback.view(tx,r);return v;}));
+    const items=await Promise.all(rows.slice(0,limit).map(async r=>{if(name==='get_activity_history')return {id:r.id,recommendation_id:r.recommendation_id,status:r.status,elapsed_seconds:this.activity.elapsedSeconds(r),version:r.version,...(r.started_at?{started_at:r.started_at.toISOString()}:{}),...(r.planned_event_id?{planned_event_id:r.planned_event_id}:{})};const {analysis,...v}=await this.feedback.view(tx,r);return v;}));
     return {items,has_more:rows.length>limit,...(rows.length>limit?{next_cursor:rows[limit-1].id}:{})};
    }
    case 'get_growth_overview':return this.activity.growthInTransaction(tx,user);

@@ -59,6 +59,10 @@ export function createUpdateModule(service:UpdateService){
  return UpdateModule;
 }
 export function configure(app:INestApplication){
+ // Leave a margin above the typical idle interval between user actions.
+ const server=app.getHttpServer() as import('node:http').Server;
+ server.keepAliveTimeout=65000;
+ server.headersTimeout=70000;
  app.setGlobalPrefix('api/v1',{exclude:[{path:'internal/v1/tools',method:RequestMethod.ALL},{path:'internal/v1/tools/{*path}',method:RequestMethod.ALL}]});
  app.use((req:any,res:any,next:any)=>{req.requestId=randomUUID();res.setHeader('X-Request-ID',req.requestId);res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');next();});
  configureFileRoutes(app);

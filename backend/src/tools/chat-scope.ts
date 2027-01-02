@@ -35,7 +35,7 @@ export function chatScope(text:string,now:Date,timezone:string,catalog:boolean,p
     return {...scope,tools:['get_personal_events',verb==='删除'?'preview_delete_event':'preview_update_event']};
    }
   }
-  if(/^(?:请)?把我的昵称改为[\p{L}\p{N}_-]{1,20}(?:[，,]简介改为[^。？！；\n]{1,80})?$/u.test(query))return {tools:['preview_profile_update']};
+  if(/^(?:请)?(?:帮我)?把(?:我的)?昵称改(?:为|成)[\p{L}\p{N}_-]{1,20}(?:[，,]简介改为[^。？！；\n]{1,80})?$/u.test(query))return {tools:['preview_profile_update']};
   if(/^(?:请)?记住我喜欢[^，。？！；\n]{1,80}$/u.test(query))return {tools:['preview_memory_update']};
   if(/^(?:请)?把免打扰时间改为[0-2]\d:[0-5]\d(?:到|至)[0-2]\d:[0-5]\d$/u.test(query))return {tools:['preview_care_settings']};
   if(/^(?:请)?把每日关怀上限改为[1-3]次$/u.test(query))return {tools:['preview_care_settings']};

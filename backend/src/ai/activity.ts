@@ -18,10 +18,11 @@ export class AiActivityProvider implements ActivityProvider {
   this.client=new AiClient(config,request);
  }
 
- async recommend(filters:Filters,context:{userId:string;feedback:unknown[]}):ReturnType<ActivityProvider['recommend']>{
+ async recommend(filters:Filters,context:{userId:string;feedback:unknown[];topics?:string[]}):ReturnType<ActivityProvider['recommend']>{
   const interests=filters.interests??(await this.db.user_interests.findMany({
    where:{user_id:context.userId},include:{interest:true},
   })).flatMap(x=>[x.interest_id,x.interest?.name??x.custom_name].filter((v):v is string=>!!v));
+  if(filters.interests===undefined)interests.push(...context.topics??[]);
   const rows=await this.db.activity_templates.findMany({where:{enabled:true},orderBy:{id:'asc'}});
   const templates=rows.filter(t=>matches(t,filters)&&
    (filters.explore_new!==false||direction(t.category_id,interests)!=='discovery')).map(templateView);

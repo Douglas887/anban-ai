@@ -24,6 +24,15 @@ export class GenerationRunner{
    timer=setTimeout(()=>reject(new ApiError(504,20004,'生成超时')),Math.max(1,deadline-Date.now()));
   })]);}finally{if(timer)clearTimeout(timer);signal.removeEventListener('abort',abort);}
  }
+ private checkLease(user:string,id:string,attempt:number,controller:AbortController){
+  return this.chat.access.user(user,async tx=>{
+    const task=await this.chat.rawTask(tx,user,id);
+    // A queued heartbeat can acquire the lock after finish and clearInterval.
+    if(task.state==='completed'&&task.attempt===attempt)return;
+    if(task.state!=='running'||task.attempt!==attempt){controller.abort();return;}
+    await this.chat.verifyTask(tx,user,task);
+   });
+ }
  async process(id:string,job?:Job,lockToken?:string){
   const db=this.chat.db,initial=await db.ai_generation_tasks.findUnique({where:{id},include:{conversation:true}});if(!initial||initial.state!=='queued')return;
   const user=initial.conversation.user_id;let attempt=0;const controller=new AbortController();let heartbeat:ReturnType<typeof setInterval>|undefined;let heartbeatError:unknown;
@@ -54,10 +63,7 @@ export class GenerationRunner{
     return {attempt:next,actor:{id:user,version:task.requested_auth_version,sessionId:task.requested_session_id},fileIds:attachments.map(a=>a.file_id),context:{attempt:next,...(prior.length?{prior}:{}),...(feedback?{feedback:feedback.records}:{}),...(memory?{memories:memory.memories}:{}),task_id:id,now:this.chat.clock().toISOString(),timezone:settings?.timezone??'Asia/Shanghai',history,input:{role:'user' as const,text:task.input.body??''}}};
    });
    if(!claim){if(job&&lockToken){await job.moveToDelayed(Date.now()+100,lockToken);throw new DelayedError();}return;}attempt=claim.attempt;this.active.set(id,controller);
-   let checking=false;heartbeat=setInterval(()=>{if(checking)return;checking=true;void this.chat.access.user(user,async tx=>{
-    const task=await this.chat.rawTask(tx,user,id);if(task.state!=='running'||task.attempt!==attempt){controller.abort();return;}
-    await this.chat.verifyTask(tx,user,task);
-   }).catch(error=>{heartbeatError=error;controller.abort();}).finally(()=>checking=false);},1000);heartbeat.unref();
+   let checking=false;heartbeat=setInterval(()=>{if(checking)return;checking=true;void this.checkLease(user,id,attempt,controller).catch(error=>{heartbeatError=error;controller.abort();}).finally(()=>checking=false);},1000);heartbeat.unref();
    if(!this.provider)throw new ApiError(503,20001,'AI服务尚未接入');
    if(claim.fileIds.length){if(!this.provider.images||!this.chat.imageAccess)throw new ApiError(503,20001,'图片理解能力尚未接入');Object.assign(claim.context,{images:await Promise.all(claim.fileIds.map(id=>this.chat.imageAccess!(claim.actor,id)))});}
    const activities=new PendingActivities();
@@ -104,17 +110,26 @@ export class GenerationRunner{
     });
     if (event.event === 'progress'||event.event==='pending')
         continue;
-    if(event.event==='done'){if([...toolCalls.values()].some(c=>!c.ended))throw new ApiError(422,20003,'工具调用未结束');await this.chat.access.user(user,async tx=>{
+    if(event.event==='done'){if([...toolCalls.values()].some(c=>!c.ended))throw new ApiError(422,20003,'工具调用未结束');const completed=await this.chat.access.user(user,async tx=>{
      const task=await this.chat.rawTask(tx,user,id);if(task.state!=='running'||task.attempt!==attempt)return;await this.chat.verifyTask(tx,user,task);
      const cards=await activities.commit(tx,user,task.result!.id,task.feedback_enabled?task.feedback_version:null,output,this.chat.clock());
      if(!output.blocks.length)throw new ApiError(422,20003,'生成未返回有效内容');
      for(const card of cards)await this.chat.emit(tx,id,card.event,card.payload);
      await this.chat.finish(tx,user,id,'completed',undefined,output.blocks);
+     return true;
     });done=true;
-    if(this.chat.memoryJobs){
+    if(completed&&this.chat.memoryJobs){
      if(heartbeat)clearInterval(heartbeat);
-     try{await this.chat.suggestMemories(user,id,AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]));}
-     catch{if(!controller.signal.aborted)console.warn('Memory suggestions unavailable');}
+     const start=Date.now(),signal=AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]);
+     // Diagnostics intentionally exclude the prompt, candidate, user and error payload.
+     try{
+      const outcome=await this.chat.suggestMemories(user,id,signal);
+      console.debug('Memory suggestions',{task:id,outcome,elapsed_ms:Date.now()-start});
+     }catch(error){
+      const outcome=controller.signal.aborted?'cancelled':signal.aborted?'timeout':
+       error instanceof ApiError?'api_'+error.code:'failed';
+      console.warn('Memory suggestions',{task:id,outcome,elapsed_ms:Date.now()-start});
+     }
     }
    }
     else await this.chat.access.user(user,async tx=>{

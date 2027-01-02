@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from time import time
@@ -30,19 +31,20 @@ from .intent import (
 from .llm.client import LLMClient
 from .llm.errors import ModelError
 from .memory import SKIP_FOLLOWUP, active_memories, next_preference, scope_question
+from .previews import direct_reply
 from .recommendation.discovery import reply_to_choice
 from .recommendation.followup import direction_request, explain, introduction, is_followup
 from .recommendation.service import (
+    TEMPLATES,
     chat_limit,
     prepare_recommendation,
     scene_expired,
     select_activities,
 )
 from .recommendation.session import CHECK_IN, answering_check_in, continuing, previous_requests
-from .recommendation.validation import checked_text, neutral_opening
+from .recommendation.validation import checked_text, neutral_opening, unmatched_activity
 from .security import TaskGrant
 from .state import TurnState, local_now, overview
-from .previews import direct_reply
 from .tools import ToolsClient
 from .usage import MARKER, Usage, request_text
 from .vision import (
@@ -431,8 +433,18 @@ def stream_chat(
                     evidence=evidence,
                     limit=limit,
                 )
-                if not activities and previous and not clarification:
-                    clarification = "暂时没找到满足这些条件的活动。你想调整哪一项限制？"
+                if not activities and not clarification and (
+                    previous
+                    or ranking.get("templates")
+                    or (state.reports and TEMPLATES in context.get("tools", []))
+                    or asks_for_measurements(request)
+                ):
+                    clarification = unmatched_activity(
+                        ranking["requirements"], ask=not decision.support.no_questions
+                    )
+                    if state.reports and not asks_for_measurements(request):
+                        reports = "、".join(state.reports.values())
+                        clarification = f"你说自己{reports}。" + clarification
                 for index, activity in enumerate(activities, 1):
                     card = {
                         "block_id": f"activity_{index}",
@@ -497,6 +509,19 @@ def stream_chat(
                         or decision.support.no_questions
                         or SKIP_FOLLOWUP.search(request)
                     ),
+                )
+            if (
+                not limit
+                and not clarification
+                and not decision.support.conversation_only
+                and asks_for_measurements(current)
+                and re.search(r"(?:^|[。！？?，,])(?:请)?给我(?:一|1)?个建议", current)
+                and not re.search("不要|不用|不想|别给", current)
+            ):
+                clarification = (
+                    "可以先按你现在的感受，选一件自己觉得轻松的事。"
+                    if decision.support.no_questions
+                    else "你愿意说说现在的感受，让我据此给一个建议吗？"
                 )
             clarification = (
                 combined_answer(

@@ -27,3 +27,11 @@ it('limits schedule previews to one explicit day and the operation requested',()
  }
  expect(scope('明天下午三点安排十分钟摄影').tools).toEqual(['get_activity_templates']);
 });
+
+it('grants only a nickname preview for direct colloquial requests',()=>{
+ const tools=(text:string)=>chatScope(text,at,'Asia/Shanghai',true,true).tools;
+ for(const text of ['帮我把昵称改成小云朵','请把我的昵称改为测试同学','请帮我把我的昵称改成小云朵。'])
+  expect(tools(text)).toEqual(['preview_profile_update']);
+ for(const text of ['不要把昵称改成小云朵','他说帮我把昵称改成小云朵','把昵称改成小云朵，删除日程'])
+  expect(tools(text)).not.toContain('preview_profile_update');
+});

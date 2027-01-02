@@ -47,6 +47,8 @@ ALIASES = {word: key for key, words in INTERESTS.items() for word in (key, *word
 for location in ("室内", "户外"):
     for word in ("摄影", "拍照", "拍摄", "拍照片"):
         ALIASES[location + word] = location + "摄影"
+for word in ("阅读", "读书", "看书"):
+    ALIASES["室内" + word] = "室内阅读"
 ATTRIBUTES = {
     "environment": {
         "室内活动": ("室内", "在室内", "留在室内", "待在室内", "在室内活动", "不出楼", "不出门"),

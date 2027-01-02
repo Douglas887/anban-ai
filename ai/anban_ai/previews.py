@@ -146,13 +146,15 @@ async def prepare_preview(context: dict, question: str, grant: TaskGrant, tools:
                     change.update(event=parsed["draft"], allow_conflict=False)
                 args = {"event_id": parsed["event_id"], "change": change}
         elif operation == "preview_profile_update" and (
-            m := re.fullmatch(r"请?把我的昵称改为([\w-]{1,20})[，,]简介改为([^。？！；\n]{1,80})", text)
-        ):
-            args = {"profile": {"nickname": m[1], "bio": m[2]}}
-        elif operation == "preview_profile_update" and (
-            m := re.fullmatch(r"请?把我的昵称改为([\w-]{1,20})", text)
+            m := re.fullmatch(
+                r"请?(?:帮我)?把(?:我的)?昵称改(?:为|成)([\w-]{1,20})"
+                r"(?:[，,]简介改为([^。？！；\n]{1,80}))?",
+                text,
+            )
         ):
             args = {"profile": {"nickname": m[1]}}
+            if m[2]:
+                args["profile"]["bio"] = m[2]
         elif operation == "preview_memory_update" and (
             m := re.fullmatch(r"请?记住(我喜欢[^，。？！；\n]{1,80})", text)
         ):

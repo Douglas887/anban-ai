@@ -54,7 +54,28 @@ export class FeedbackService{
  delete(t:string,id:string,version:number,key:string){return this.mutate(t,'feedback.delete',key,{id,version},async(tx,user)=>{const old=await this.own(tx,user,id);this.memory.version(old.version,version);await this.invalidate(tx,user,id);await this.setTags(tx,id);await tx.user_feedback.update({where:{id},data:{rating:null,text:null,allow_personalization:false,deleted_at:this.clock(),version:{increment:1}}});return {data:{changed:true},kind:'feedback',id};});}
  tags(t:string){return this.access.read(t,tx=>tx.feedback_tags.findMany({select:{id:true,name:true},orderBy:{id:'asc'}}));}
  history(t:string,q:{limit:number;cursor?:string}){return this.access.read(t,async(tx,user)=>{const c=q.cursor?await this.own(tx,user,q.cursor):null;const rows=await tx.user_feedback.findMany({where:{user_id:user,deleted_at:null,...(c?{AND:[{OR:[{created_at:{lt:c.created_at}},{created_at:c.created_at,id:{lt:c.id}}]}]}:{})},orderBy:[{created_at:'desc'},{id:'desc'}],take:q.limit+1});return {items:await Promise.all(rows.slice(0,q.limit).map(r=>this.view(tx,r))),has_more:rows.length>q.limit,...(rows.length>q.limit?{next_cursor:rows[q.limit-1].id}:{})};});}
- async snapshot(tx:Tx,user:string){const u=await tx.users.findUniqueOrThrow({where:{id:user}}),enabled=(await tx.user_settings.findUnique({where:{user_id:user}}))?.feedback_use===true;const rows=enabled?await tx.user_feedback.findMany({where:{user_id:user,deleted_at:null,allow_personalization:true},orderBy:[{created_at:'desc'},{id:'desc'}],take:20}):[];return {version:u.feedback_version,enabled,records:await Promise.all(rows.map(r=>this.view(tx,r)))};}
+ // Only fixed catalog labels cross the activity boundary. Recheck both grants and the
+ // exact source revision even though the user may retain a separately confirmed memory.
+ async activityInterests(tx:Tx,user:string){
+  const enabled=(await tx.user_settings.findUnique({where:{user_id:user}}))?.feedback_use;
+  if(!enabled)return;
+  const snapshot=await this.memory.snapshot(tx,user);
+  const labels=new Map([['喜欢阅读','阅读'],['喜欢室内阅读','阅读'],['喜欢摄影','摄影'],
+   ['喜欢音乐','音乐'],['喜欢绘画','绘画'],['喜欢写作','写作']]);
+  const interests=snapshot.memories.filter(m=>m.source==='feedback'&&m.category==='interest'&&labels.has(m.content));
+  if(!interests.length)return;
+  const links=await tx.memory_candidates.findMany({
+   where:{user_id:user,status:'confirmed',confirmed_memory_id:{in:interests.map(m=>m.id)},
+    feedback:{user_id:user,deleted_at:null,allow_personalization:true}},
+   select:{confirmed_memory_id:true,source_version:true,feedback:{select:{version:true}}},
+  });
+  const valid=new Set(links.filter(link=>link.source_version===link.feedback?.version).map(link=>link.confirmed_memory_id));
+  const topics=[...new Set(interests.filter(m=>valid.has(m.id)).map(m=>labels.get(m.content)!))];
+  if(!topics.length)return;
+  const {feedback_version}=await tx.users.findUniqueOrThrow({where:{id:user},select:{feedback_version:true}});
+  return {topics,feedback_version,version:snapshot.version,valid_until:snapshot.valid_until};
+ }
+ async snapshot(tx:Tx,user:string,forActivity=false){const u=await tx.users.findUniqueOrThrow({where:{id:user}}),enabled=(await tx.user_settings.findUnique({where:{user_id:user}}))?.feedback_use===true;const rows=enabled?await tx.user_feedback.findMany({where:{user_id:user,deleted_at:null,allow_personalization:true},orderBy:[{created_at:'desc'},{id:'desc'}],take:20}):[];return {version:u.feedback_version,enabled,ranking:enabled&&forActivity?await this.activityInterests(tx,user):undefined,records:await Promise.all(rows.map(r=>this.view(tx,r)))};}
  async verify(tx:Tx,user:string,version:number,enabled:boolean){const u=await tx.users.findUniqueOrThrow({where:{id:user}}),s=await tx.user_settings.findUnique({where:{user_id:user}});if(u.feedback_version!==version||(s?.feedback_use===true)!==enabled)return changed();}
  async analyze(actor:Actor,id:string,version:number,provider=this.provider){
   const prepare=async(tx:Tx)=>{const r=await this.own(tx,actor.id,id);if(r.version!==version||!await this.eligible(tx,actor.id,r))return changed();return r;};

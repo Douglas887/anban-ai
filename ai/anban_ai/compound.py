@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 
 from .dispatch import BUDGET_EXHAUSTED
+from .growth import timing_text
 from .health_reply import asks_for_measurements, health_reply
 from .intent import ACTION_REVIEW, GOALS, INTEREST_REVIEW, PROGRESS, RECALL, Decision
 from .memory import PRIVATE
@@ -30,7 +31,8 @@ def _growth(data: object) -> str:
     if not isinstance(data, dict):
         return "暂时无法确认成长统计。"
     return (
-        f"成长统计显示，已完成活动{data['completed']}次，累计{data['duration_seconds']}秒，"
+        f"成长统计显示，已完成活动{data['completed']}次，"
+        f"{timing_text(data['completed'], data['duration_seconds'])}，"
         f"活跃{data['active_days']}天，涉及{data['categories']}类活动，获得{data['badges']}枚徽章。"
     )
 

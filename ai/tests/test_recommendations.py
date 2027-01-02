@@ -959,3 +959,44 @@ async def test_continue_cannot_use_gear_is_not_permission(api, ongoing):
     ongoing["history"] = dialogue("我有5分钟，没带手机，推荐室内活动")
     selected = cards(await api.post(ongoing, "还是不可以用手机，推荐一个摄影活动"))
     assert selected and all(c["title"] != "窗边摄影" for c in selected)
+
+
+REPORT_REQUEST = (
+    "我昨晚只睡了5小时，现在有点累。我喜欢摄影，只有5分钟，想留在教室里，帮我推荐一个低强度活动。"
+)
+
+
+async def test_report_mixed_state_and_activity(api, body):
+    body["context"]["tools"] = [TEMPLATES]
+    api.tools[TEMPLATES].update(
+        items=[dict(SAMPLES[0], instructions="在教室独自做低强度摄影，拍下桌面光影。")], total=1
+    )
+    frames = await api.post(body, REPORT_REQUEST)
+    assert sum(e == "block" and b["type"] == "activity_card" for e, b in frames) == 1
+    assert "累" in reply(frames)
+    api.tools[TEMPLATES].update(items=[SAMPLES[1]])
+    text = reply(await api.post(body, REPORT_REQUEST))
+    assert "教室" in text and "活动" in text and text.count("？") == 1
+
+
+async def test_missing_readings_and_explicit_suggestion(api, body):
+    body["context"]["tools"] = [TEMPLATES]
+    frames = await api.post(body, "我昨晚睡了多久，今天走了多少步？给我一个活动建议。")
+    assert "activity_card" in str(frames)
+    assert "确认" in reply(frames) or "记录" in reply(frames)
+    missing = reply(await api.post(body, "我昨晚睡了多久，今天走了多少步？给我一个建议。"))
+    assert "记录" in missing and "感受" in missing
+    frames = await api.post(body, "我昨晚只睡了5小时，今天好累，只想让你听，别给我建议。")
+    assert "activity_card" not in str(frames)
+
+
+async def test_excluded_materials_keep_the_followup_specific(api, body):
+    body["context"]["tools"] = [TEMPLATES]
+    body["history"] = [
+        {"role": "user", "text": "推荐一个5分钟活动"},
+        {"role": "assistant", "text": "可以试试「速写」。"},
+    ]
+    frames = await api.post(body, "没带纸笔，不用工具或手机")
+    text = reply(frames)
+    assert "activity_card" not in str(frames)
+    assert "工具" in text and text.count("？") == 1

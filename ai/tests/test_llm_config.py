@@ -101,7 +101,7 @@ async def test_app_owns_client_and_enables_text_streaming(env, keys, monkeypatch
                 "streaming",
                 "memory_extraction",
             }
-            assert caps["block_types"] == ["text"]
+            assert caps["block_types"] == ["text", "suggested_actions"]
             assert caps["max_context_tokens"] > 1
             assert (await http.get("/internal/v1/health", headers=headers())).json()["data"][
                 "status"

@@ -30,6 +30,9 @@ BRIDGE = re.compile(
 BUDGET = re.compile(
     r"(?:只有|还有|还剩|只剩|有空|空闲|最多|给我).{0,5}(?:分钟|小时|分内)(?=了?(?:[，,。！？!?]|$|空闲|时间))"
 )
+JOINT_RELEASE = re.compile(
+    r"(?:地点(?:和|与|、|以及)强度|强度(?:和|与|、|以及)地点)都?(?:不限|随意|行|可以)"
+)
 RELEASE = {
     "places": re.compile(
         r"(?:地点|位置|场地)(?:不限|随意|都行)|(?:室外|户外|出楼|出门)也?(?:行|可以)|(?<!不)可以出(?:楼|门)了?|室内外都行"
@@ -53,7 +56,11 @@ def _task_text(text: str) -> str:
 
 
 def _adjustment(text: str) -> bool:
-    if TIME_FREE.search(text) or any(pattern.search(text) for pattern in RELEASE.values()):
+    if (
+        JOINT_RELEASE.search(text)
+        or TIME_FREE.search(text)
+        or any(pattern.search(text) for pattern in RELEASE.values())
+    ):
         return True
     if BUDGET.search(text) or re.fullmatch(
         r"(?:那就|改成|现在有?)?[\d一二三四五六七八九十两半]+(?:分钟|小时)了?", text
@@ -179,6 +186,7 @@ def _turn(filters: dict, ctx: dict, old: Requirements | None) -> Requirements:
     text = clean(filters.get("description", ""))
     if old:
         text = _task_text(text)
+    text = JOINT_RELEASE.sub("地点不限，强度不限", text)
     description, _ = split_experiences(text)
     for release in RELEASE.values():
         description = release.sub("", description)

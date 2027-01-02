@@ -5,7 +5,7 @@ import {FeedbackService} from '../feedback/service';
 import {MemoryService} from '../memory/service';
 import {Prisma,PrismaClient} from '@prisma/client';
 import Redis from 'ioredis';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {AuthService} from '../auth/service';
 import {ApiError} from '../auth/store';
 import {ChatAccess,Tx,json,missing,changed} from './access';
@@ -15,6 +15,13 @@ import {Block,outputText} from './protocol';
 import {Actor} from '../calendar/access';
 import {Interval} from '@nestjs/schedule';
 type MessageRow=Prisma.messagesGetPayload<{include:{attachments:true}}>;
+// Stable across retries of the same selected answer. Keep separate statements distinct.
+function suggestionKey(message:string,version:number,entry:{category:string;content:string;valid_until?:string}){
+ const bytes=createHash('sha256').update(JSON.stringify([message,version,entry.category,entry.content,entry.valid_until])).digest();
+ bytes[6]=(bytes[6]&15)|0x80;
+ bytes[8]=(bytes[8]&63)|0x80;
+ return bytes.subarray(0,16).toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})/,'$1-$2-$3-$4-');
+}
 const terminalStates=['completed','failed','cancelled'];
 export class ChatService{
  private toolSweepCursor?:string;
@@ -23,7 +30,7 @@ export class ChatService{
  // The generation is already complete. Optional suggestions must never change its terminal state.
  async suggestMemories(user:string,id:string,signal:AbortSignal){
   const jobs=this.memoryJobs,memory=this.memory;
-  if(!jobs||!memory)return;
+  if(!jobs||!memory)return 'disabled';
   const source=await this.access.user(user,async tx=>{
    const task=await this.rawTask(tx,user,id);
    if(task.state!=='completed'||!task.result?.is_selected||!task.input.body?.trim()||
@@ -36,9 +43,12 @@ export class ChatService{
     timezone:(await tx.user_settings.findUnique({where:{user_id:user}}))?.timezone??'Asia/Shanghai',
     text:task.input.body,result:task.result.id,source_version:task.result.version,snapshot};
   });
-  if(!source)return;
+  if(!source)return 'ineligible_source';
+  signal.throwIfAborted();
   const {actor,timezone,text,result,source_version,snapshot}=source;
   const entries=await jobs.extract(user,timezone,text,snapshot.memories,signal);
+  if(!entries.length)return 'no_candidate_or_known';
+  let pending=false;
   for(const entry of entries){
    signal.throwIfAborted();
    await this.access.user(user,async tx=>{
@@ -48,11 +58,14 @@ export class ChatService{
    });
    const matches=await jobs.conflicts(user,timezone,entry,snapshot.memories,signal);
    // A single conflict can be presented by API07. Never pick an arbitrary target.
+   signal.throwIfAborted();
    if(matches.length>1)continue;
    await memory.proposeForMessage(actor,result,{
-    proposal_key:randomUUID(),source_version,entry,...matches[0]
+    proposal_key:suggestionKey(result,source_version,entry),source_version,entry,...matches[0]
    },snapshot);
+   pending=true;
   }
+  return pending?'pending':'multiple_conflicts';
  }
  toolScopeGuard?: (tx:Tx,user:string,task:Awaited<ReturnType<ChatService["rawTask"]>>)=>Promise<unknown>;
  readonly access:ChatAccess;

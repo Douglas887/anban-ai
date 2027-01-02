@@ -57,6 +57,13 @@ def action_window(text: str, today: date) -> tuple[date, date] | None:
     return day, day
 
 
+def timing_text(completed: int, seconds: int) -> str:
+    # The tools expose whole seconds per action, not the underlying milliseconds.
+    if completed and not seconds:
+        return "这些行动未计时或每次计时不足1秒"
+    return f"累计{seconds}秒"
+
+
 def action_summary(
     page: dict, context: dict, grant: TaskGrant, window: tuple[date, date] | None
 ) -> str:
@@ -96,7 +103,7 @@ def action_summary(
         count += 1
         seconds += row["elapsed_seconds"]
     scope = f"{window[0]} 至 {window[1]} 开始的" if window else ""
-    result = f"在可核对的{scope}行动中，已完成{count}次，累计{seconds}秒。"
+    result = f"在可核对的{scope}行动中，已完成{count}次，{timing_text(count, seconds)}。"
     if omitted:
         result += "这里只统计了部分可核对的记录。"
     if grant.start_date or grant.end_date:
